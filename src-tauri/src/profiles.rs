@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
@@ -47,6 +48,39 @@ pub struct Profile {
     fields: ProfileFields,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", tag = "mode", content = "value")]
+enum PortEdit {
+    Default,
+    Explicit(u16),
+}
+
+#[derive(Deserialize)]
+pub struct ProfileEdit {
+    group: Option<String>,
+    username: Option<String>,
+    port: Option<PortEdit>,
+}
+
+impl ProfileEdit {
+    fn apply(&self, fields: &ProfileFields) -> Result<ProfileFields, String> {
+        let mut fields = fields.clone();
+        if let Some(group) = &self.group {
+            fields.group.clone_from(group);
+        }
+        if let Some(username) = &self.username {
+            fields.endpoint.username.clone_from(username);
+        }
+        if let Some(port) = &self.port {
+            fields.endpoint.port = match port {
+                PortEdit::Default => None,
+                PortEdit::Explicit(port) => Some(*port),
+            };
+        }
+        fields.validated()
+    }
+}
+
 pub struct Profiles {
     file: PathBuf,
     lock: Mutex<()>,
@@ -83,6 +117,38 @@ impl Profiles {
 
         persist(&self.file, profiles).map_err(|err| format!("Could not save devices: {err}"))
     }
+
+    fn update_many(&self, ids: Vec<Uuid>, edit: ProfileEdit) -> Result<Vec<Profile>, String> {
+        let ids: HashSet<_> = ids.into_iter().collect();
+        if ids.is_empty() {
+            return Err("Select at least one device.".into());
+        }
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut profiles = self.read()?;
+        let mut matched = 0;
+        for profile in &mut profiles {
+            if ids.contains(&profile.id) {
+                profile.fields = edit
+                    .apply(&profile.fields)
+                    .map_err(|err| format!("{}: {err}", profile.fields.name))?;
+                matched += 1;
+            }
+        }
+        if matched != ids.len() {
+            return Err("One or more selected devices no longer exist. Refresh the device list and try again.".into());
+        }
+        self.write(&profiles)?;
+        Ok(profiles)
+    }
+}
+
+#[tauri::command]
+pub fn update_profiles(
+    store: tauri::State<'_, Profiles>,
+    ids: Vec<Uuid>,
+    edit: ProfileEdit,
+) -> Result<Vec<Profile>, String> {
+    store.update_many(ids, edit)
 }
 
 #[tauri::command]
@@ -162,6 +228,43 @@ pub fn import_profiles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bulk_edits_preserve_other_fields_and_abort_if_a_device_is_missing() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let sample = |id, host: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "name": host, "group": "Lab",
+                "host": host, "username": "operator", "port": 2222
+            }))
+            .unwrap()
+        };
+        store
+            .write(&[sample(first, "switch"), sample(second, "router")])
+            .unwrap();
+        let change = || ProfileEdit {
+            group: Some("Lab / Core".into()),
+            username: None,
+            port: Some(PortEdit::Default),
+        };
+        assert!(
+            store
+                .update_many(vec![first, Uuid::new_v4()], change())
+                .is_err()
+        );
+        assert_eq!(store.read().unwrap()[0].fields.group, "Lab");
+        let result = store
+            .update_many(vec![first, first, second], change())
+            .unwrap();
+        for profile in result {
+            assert_eq!(profile.fields.group, "Lab / Core");
+            assert_eq!(profile.fields.endpoint.username, "operator");
+            assert_eq!(profile.fields.endpoint.port, None);
+        }
+    }
 
     #[test]
     fn profiles_survive_reload_and_replacement() {

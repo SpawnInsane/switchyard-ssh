@@ -21,8 +21,8 @@ use uuid::Uuid;
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Endpoint {
     host: String,
-    username: String,
-    port: Option<u16>,
+    pub(crate) username: String,
+    pub(crate) port: Option<u16>,
     #[serde(default)]
     options: SshOptions,
 }

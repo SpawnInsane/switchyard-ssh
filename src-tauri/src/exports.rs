@@ -7,6 +7,7 @@ use tempfile::NamedTempFile;
 #[serde(rename_all = "camelCase")]
 pub enum ExportKind {
     Profiles,
+    Commands,
     Transcript,
     Notes,
 }
@@ -22,6 +23,7 @@ pub async fn save_text(
     }
     let (filename, label, extension) = match kind {
         ExportKind::Profiles => ("switchyard-devices.json", "Device backup", "json"),
+        ExportKind::Commands => ("switchyard-commands.json", "Command backup", "json"),
         ExportKind::Transcript => ("switchyard-transcript.txt", "Text transcript", "txt"),
         ExportKind::Notes => ("switchyard-notes.txt", "Text file", "txt"),
     };

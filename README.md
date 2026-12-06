@@ -16,7 +16,8 @@ To build a desktop package for your current platform, run `npm run tauri build`.
 ## Using the prototype
 
 - **Quick connect** opens a one-time session. Enter a hostname, IP address, or existing OpenSSH config alias.
-- **Add device** saves a named profile with an optional group. Search by name, group, address, or username. Click a saved device to open a session. Use its pencil button to edit or remove the profile.
+- **Add device** saves a named profile. Use `/` between folder names, for example `Lab / Switches`, and expand or collapse folders in the sidebar. Search by name, folder, address, or username. Click a saved device to open a session. Use its pencil button to edit or remove the profile.
+- **Manage devices** beside the device list can open selected profiles or change their folder, username, and port together. The edit dialog applies only the fields you select.
 - Open multiple tabs and switch between them. Disconnect to keep the terminal output on screen, or close the tab. Reconnect starts a fresh terminal.
 
 Leave **Username** and **Port** blank to use OpenSSH defaults or values defined in your SSH config. An existing config alias can supply an identity file or jump host. The app prompts for unknown host keys in the terminal. Compare the displayed fingerprint with a trusted copy before accepting. Passwords and key passphrases are entered in the terminal and are never written to saved profiles.
@@ -24,6 +25,8 @@ Leave **Username** and **Port** blank to use OpenSSH defaults or values defined 
 - **SFTP** opens from a device's transfer icon or the protocol selector in Quick connect. It uses the system `sftp` client and opens a separate connection.
 - **Layout** tiles terminals in columns or rows. **Sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
 - **Tools** opens local shells and serial consoles, searches and highlights terminal text, records raw session logs, exports selected text or scrollback, and opens a scratchpad. Use `Ctrl+Shift+F` on Linux or Windows and `Cmd+F` on macOS to search. Multiline clipboard paste is reviewed in a dialog before it reaches the terminal.
+- **Terminal settings** can reconnect to saved SSH and SFTP device tabs on startup. This is off by default. Temporary destinations, serial consoles, and local shells are left closed.
+- **Command library** saves reusable text in named folders and supports JSON backup and import. Review and edit a saved command before sending it to the active terminal. The composer can remember selected inputs for the lifetime of the current tab.
 - **Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. **Export devices** saves a JSON backup.
 
 The app stores device profiles in the operating system's application data directory. SSH options include identity and certificate paths, a jump host, keepalives, compression, agent and X11 forwarding, a SOCKS listener, and a local or remote TCP forward. Switchyard requests loopback listeners for forwards created in the app. Additional proxy and forwarding rules can come from your OpenSSH config. Authentication and host keys use your existing OpenSSH configuration, agent, and known-hosts files.

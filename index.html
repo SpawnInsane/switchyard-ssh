@@ -19,7 +19,10 @@
 
         <div class="library-toolbar">
           <h2>Devices</h2>
-          <button type="button" class="icon-button add-device" id="add-device" title="Add device" aria-label="Add device" data-icon="plus"></button>
+          <div class="inline-controls">
+            <button type="button" class="icon-button" id="manage-devices" title="Manage devices" aria-label="Manage devices" data-icon="list"></button>
+            <button type="button" class="icon-button add-device" id="add-device" title="Add device" aria-label="Add device" data-icon="plus"></button>
+          </div>
         </div>
         <label class="search">
           <span data-icon="search"></span>
@@ -54,6 +57,7 @@
                 <button type="button" id="terminal-find">Find in terminal</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
+                <button type="button" id="command-library">Command library</button>
                 <button type="button" id="session-logging">Start session log</button>
                 <button type="button" id="export-transcript">Save transcript</button>
                 <button type="button" id="import-devices">Import devices</button>
@@ -106,7 +110,7 @@
             <label>Username <span class="optional">Optional</span><input name="username" maxlength="128" placeholder="SSH default" autocomplete="off" spellcheck="false"></label>
             <label>Port <span class="optional">Optional</span><input type="number" name="port" min="1" max="65535" placeholder="SSH default"></label>
           </div>
-          <label id="field-group">Group <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab"></label>
+          <label id="field-group">Folder <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab / Switches"></label>
           <label id="field-protocol">Protocol
             <select id="protocol"><option value="ssh">SSH terminal</option><option value="sftp">SFTP</option></select>
           </label>
@@ -190,6 +194,7 @@
             <label>Font size<input name="fontSize" id="terminal-font-size" type="number" min="10" max="32" required></label>
             <label>Scrollback lines<input name="scrollback" id="terminal-scrollback" type="number" min="100" max="128000" required></label>
           </div>
+          <label><input type="checkbox" id="reopen-devices"> Reconnect to open saved device tabs on startup</label>
         </div>
         <footer class="dialog-footer"><div class="dialog-actions">
           <button type="button" class="button secondary" data-dismiss="settings-dialog">Cancel</button>
@@ -200,11 +205,95 @@
     <dialog id="paste-dialog" aria-labelledby="paste-title">
       <header class="dialog-header"><h2 id="paste-title">Review multiline paste</h2></header>
       <div class="dialog-fields"><label id="paste-target">Paste into terminal</label>
+        <label id="composer-history-label" hidden>Recent input<select id="composer-history"></select></label>
         <textarea id="paste-text" aria-labelledby="paste-target" rows="8" spellcheck="false"></textarea>
+        <label id="remember-input-label" hidden><input id="remember-input" type="checkbox"> Remember this input in this tab</label>
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" data-dismiss="paste-dialog">Cancel</button>
         <button type="button" class="button primary" id="paste-confirm">Paste</button>
+      </div></footer>
+    </dialog>
+    <dialog id="device-manager" aria-labelledby="device-manager-title">
+      <header class="dialog-header"><h2 id="device-manager-title">Manage devices</h2>
+        <button type="button" class="icon-button" data-dismiss="device-manager" aria-label="Close device manager" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <label>Filter devices<input type="search" id="manage-device-filter" autocomplete="off"></label>
+        <div class="inline-controls device-manager-actions">
+          <label><input type="checkbox" id="select-visible-devices"> Select shown devices</label>
+          <span id="selected-device-count" role="status"></span>
+        </div>
+        <div id="managed-devices"></div>
+        <p class="form-error" id="device-manager-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="edit-selected-devices">Edit selected</button>
+        <button type="button" class="button primary" id="open-selected-devices">Open selected</button>
+      </div></footer>
+    </dialog>
+    <dialog id="bulk-devices" aria-labelledby="bulk-devices-title">
+      <form id="bulk-device-form">
+        <header class="dialog-header"><h2 id="bulk-devices-title">Edit selected devices</h2></header>
+        <div class="dialog-fields">
+          <p id="bulk-device-count"></p>
+          <div class="bulk-field"><label><input type="checkbox" id="bulk-edit-group"> Change folder</label>
+            <input name="group" aria-label="New folder" maxlength="60" placeholder="Leave blank for no folder" disabled>
+          </div>
+          <div class="bulk-field"><label><input type="checkbox" id="bulk-edit-username"> Change username</label>
+            <input name="username" aria-label="New username" maxlength="128" placeholder="Leave blank for SSH default" disabled>
+          </div>
+          <label>Port<select name="portMode"><option value="">Keep each port</option><option value="default">Use SSH default</option><option value="explicit">Set a port</option></select></label>
+          <label id="bulk-port-label" hidden>New port<input name="port" type="number" min="1" max="65535" disabled></label>
+          <p class="form-error" id="bulk-device-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="cancel-bulk-devices">Cancel</button>
+          <button type="submit" class="button primary" id="apply-bulk-devices">Apply</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="commands-dialog" aria-labelledby="commands-title">
+      <header class="dialog-header"><h2 id="commands-title">Command library</h2>
+        <button type="button" class="icon-button" data-dismiss="commands-dialog" aria-label="Close command library" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <div class="inline-controls"><input id="command-filter" type="search" aria-label="Find saved commands" placeholder="Find by name or folder">
+          <button type="button" class="button secondary" id="new-command">New command</button>
+        </div>
+        <div id="saved-commands"></div>
+        <p id="command-library-status" role="status"></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <input id="command-import-file" type="file" accept=".json,application/json" hidden>
+        <button type="button" class="button secondary" id="import-commands">Import commands</button>
+        <button type="button" class="button secondary" id="export-commands">Export commands</button>
+      </div></footer>
+    </dialog>
+    <dialog id="command-editor" aria-labelledby="command-editor-title">
+      <form id="command-form">
+        <header class="dialog-header"><h2 id="command-editor-title">New command</h2></header>
+        <div class="dialog-fields">
+          <div class="field-row">
+            <label>Name<input id="command-name" name="name" maxlength="80" required></label>
+            <label>Folder<input name="folder" maxlength="60" placeholder="Diagnostics"></label>
+          </div>
+          <label>Command text<textarea name="body" rows="8" maxlength="12000" required spellcheck="false"></textarea></label>
+          <p>Saved commands are stored on this device. Use the terminal prompt for passwords.</p>
+          <p class="form-error" id="command-editor-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="command-editor">Cancel</button>
+          <button type="submit" class="button primary">Save command</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="remove-command" aria-labelledby="remove-command-title">
+      <header class="dialog-header"><h2 id="remove-command-title">Remove saved command?</h2></header>
+      <p class="remove-description" id="remove-command-name"></p>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" data-dismiss="remove-command">Cancel</button>
+        <button type="button" class="button danger" id="confirm-remove-command">Remove</button>
       </div></footer>
     </dialog>
     <dialog id="serial-dialog" aria-labelledby="serial-title">

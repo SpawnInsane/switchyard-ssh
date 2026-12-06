@@ -6,6 +6,8 @@ import "./style.css";
 import * as desktop from "./desktop";
 import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
+import { bindDeviceManager, deviceFolders, matchesDevice, type DeviceFolder } from "./device-library";
+import { bindCommandLibrary } from "./command-library";
 import { keys, parseDevices, readStored } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 
@@ -62,10 +64,19 @@ interface Session extends SessionDescriptor {
   logPending: boolean;
   received: Uint8Array;
   receivedTotal: number;
+  inputHistory: string[];
+  profileId: string | null;
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
+const collapsedFolders = new Set<string>();
 let active: Session | null = null;
+let deviceRestoreReady = false;
+
+interface ReopenDevice {
+  id: string;
+  kind: "ssh" | "sftp";
+}
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, content?: string) {
   const node = document.createElement(tag);
@@ -105,48 +116,67 @@ const sessionKinds: Record<SessionKind, string> = { ssh: "SSH", sftp: "SFTP", lo
 function renderDevices() {
   devices.replaceChildren();
   const needle = search.value.trim().toLocaleLowerCase();
-  const visible = profiles.filter((profile) =>
-    [profile.name, profile.group, profile.host, profile.username].some((value) =>
-      value.toLocaleLowerCase().includes(needle),
-    ),
-  );
+  const visible = profiles.filter((profile) => matchesDevice(profile, needle));
   if (!visible.length) {
     const message = libraryError || (needle ? "No matching devices." : "No saved devices yet.");
     devices.append(make("p", "library-message", message));
     return;
   }
 
-  const groups = new Map<string, Profile[]>();
-  for (const profile of visible) {
-    const group = profile.group || "Ungrouped";
-    const entries = groups.get(group) ?? [];
-    entries.push(profile);
-    groups.set(group, entries);
+  const tree = deviceFolders(visible);
+  if (tree.devices.length) {
+    const ungrouped = make("section", "device-group");
+    ungrouped.append(make("h3", "group-name", "Ungrouped"), ...tree.devices.map(renderDevice));
+    devices.append(ungrouped);
   }
-  for (const [name, entries] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
-    const section = make("section", "device-group");
-    section.append(make("h3", "group-name", name));
-    for (const profile of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const row = make("div", "device");
-      const connect = make("button", "device-connect");
-      connect.type = "button";
-      connect.title = `Connect to ${profile.name}`;
-      connect.setAttribute("aria-label", connect.title);
-      const emblem = make("span", "device-icon");
-      emblem.innerHTML = icon("device");
-      const label = make("span", "device-label");
-      label.append(make("span", "device-name", profile.name), make("span", "device-address", address(profile)));
-      connect.append(emblem, label);
-      connect.addEventListener("click", () => openSession(profile, profile.name));
-      const edit = iconButton("icon-button device-edit", "edit", `Edit ${profile.name}`);
-      edit.addEventListener("click", () => showDialog("device", profile));
-      const transfer = iconButton("icon-button device-edit", "transfer", `Open SFTP for ${profile.name}`);
-      transfer.addEventListener("click", () => openSession(profile, profile.name, "sftp"));
-      row.append(connect, transfer, edit);
-      section.append(row);
-    }
-    devices.append(section);
-  }
+  for (const folder of sortedFolders(tree)) devices.append(renderDeviceFolder(folder, Boolean(needle)));
+}
+
+function sortedFolders(folder: DeviceFolder) {
+  return [...folder.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function renderDeviceFolder(folder: DeviceFolder, searching: boolean): HTMLElement {
+  const section = make("section", "device-group");
+  const toggle = make("button", "folder-toggle");
+  toggle.type = "button";
+  toggle.title = folder.path;
+  const arrow = make("span", "folder-arrow");
+  arrow.innerHTML = icon("chevron");
+  toggle.append(arrow, make("span", "", folder.name));
+  const content = make("div", "folder-content");
+  content.hidden = !searching && collapsedFolders.has(folder.path);
+  toggle.setAttribute("aria-expanded", String(!content.hidden));
+  toggle.addEventListener("click", () => {
+    content.hidden = !content.hidden;
+    toggle.setAttribute("aria-expanded", String(!content.hidden));
+    if (content.hidden) collapsedFolders.add(folder.path);
+    else collapsedFolders.delete(folder.path);
+  });
+  content.append(...folder.devices.map(renderDevice));
+  for (const child of sortedFolders(folder)) content.append(renderDeviceFolder(child, searching));
+  section.append(toggle, content);
+  return section;
+}
+
+function renderDevice(profile: Profile) {
+  const row = make("div", "device");
+  const connect = make("button", "device-connect");
+  connect.type = "button";
+  connect.title = `Connect to ${profile.name}`;
+  connect.setAttribute("aria-label", connect.title);
+  const emblem = make("span", "device-icon");
+  emblem.innerHTML = icon("device");
+  const label = make("span", "device-label");
+  label.append(make("span", "device-name", profile.name), make("span", "device-address", address(profile)));
+  connect.append(emblem, label);
+  connect.addEventListener("click", () => openSession(profile, profile.name));
+  const edit = iconButton("icon-button device-edit", "edit", `Edit ${profile.name}`);
+  edit.addEventListener("click", () => showDialog("device", profile));
+  const transfer = iconButton("icon-button device-edit", "transfer", `Open SFTP for ${profile.name}`);
+  transfer.addEventListener("click", () => openSession(profile, profile.name, "sftp"));
+  row.append(connect, transfer, edit);
+  return row;
 }
 
 function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
@@ -352,6 +382,37 @@ function renderSessions() {
   }
   renderSessionStatus();
   if (manager.open) renderSessionManager();
+  rememberOpenDevices();
+}
+
+function rememberOpenDevices() {
+  if (!deviceRestoreReady || !settings.reopenDevices) return;
+  const entries: ReopenDevice[] = [];
+  for (const session of sessions) {
+    const { profileId, kind, state } = session;
+    if (profileId && (kind === "ssh" || kind === "sftp") && (state === "starting" || state === "open")) {
+      entries.push({ id: profileId, kind });
+    }
+  }
+  try {
+    localStorage.setItem(keys.reopen, JSON.stringify(entries));
+  } catch {
+    message("Could not save startup tabs in local storage.");
+  }
+}
+
+function restoreOpenDevices() {
+  if (settings.reopenDevices && desktop.isDesktop()) {
+    const stored = readStored<ReopenDevice[]>(keys.reopen, []);
+    const entries = Array.isArray(stored) ? stored : [];
+    const saved = new Map(profiles.map((profile) => [profile.id, profile]));
+    for (const entry of entries.slice(0, 16)) {
+      const profile = saved.get(entry?.id);
+      if (profile && (entry.kind === "ssh" || entry.kind === "sftp")) openSession(profile, profile.name, entry.kind);
+    }
+  }
+  deviceRestoreReady = desktop.isDesktop();
+  rememberOpenDevices();
 }
 
 function selectSession(session: Session, focus = true) {
@@ -412,7 +473,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const session: Session = {
     endpoint, name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
-    received: new Uint8Array(), receivedTotal: 0,
+    received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
+    profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
   };
   paneLabel.addEventListener("click", () => selectSession(session));
   surface.addEventListener("pointerdown", () => {
@@ -582,16 +644,29 @@ element("find-close").addEventListener("click", closeFind);
 
 const pasteDialog = element<HTMLDialogElement>("paste-dialog");
 const pasteText = element<HTMLTextAreaElement>("paste-text");
+const historyPicker = element<HTMLSelectElement>("composer-history");
+const rememberInput = element<HTMLInputElement>("remember-input");
 let pasteSession: Session | null = null;
-function reviewInput(session: Session, text = "", paste = false) {
+function reviewInput(session: Session, text = "", paste = false, commandName?: string) {
   pasteSession = session;
   pasteText.value = text;
-  element("paste-title").textContent = paste ? "Review multiline paste" : "Compose terminal input";
+  element("paste-title").textContent = commandName ? `Review ${commandName}` : paste ? "Review multiline paste" : "Compose terminal input";
   element("paste-confirm").textContent = paste ? "Paste" : "Send";
-  element("paste-target").textContent = `Target: ${session.name}`;
+  element("paste-target").textContent = `Target: ${session.name} · ${destination(session)}`;
+  rememberInput.checked = false;
+  element("remember-input-label").hidden = paste;
+  element("composer-history-label").hidden = paste || session.inputHistory.length === 0;
+  historyPicker.replaceChildren(new Option("Choose recent input", ""), ...session.inputHistory.map((item, index) =>
+    new Option(item.split(/\r?\n/, 1)[0].slice(0, 75) || `Entry ${index + 1}`, String(index)),
+  ));
   pasteDialog.showModal();
   pasteText.focus();
 }
+historyPicker.addEventListener("change", () => {
+  if (!pasteSession || historyPicker.value === "") return;
+  pasteText.value = pasteSession.inputHistory[Number(historyPicker.value)] ?? "";
+  pasteText.focus();
+});
 element("compose-terminal").addEventListener("click", () => {
   if (active?.state === "open") reviewInput(active);
 });
@@ -606,8 +681,12 @@ panes.addEventListener("paste", (event) => {
 element("paste-confirm").addEventListener("click", () => {
   const session = pasteSession;
   const text = pasteText.value;
+  const remember = rememberInput.checked;
   pasteDialog.close();
   if (session?.state === "open" && !session.removed) {
+    if (remember && text.trim()) {
+      session.inputHistory = [text, ...session.inputHistory.filter((entry) => entry !== text)].slice(0, 30);
+    }
     session.terminal.paste(text);
     session.terminal.focus();
   }
@@ -815,10 +894,12 @@ const settingsDialog = element<HTMLDialogElement>("settings-dialog");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
 const fontSize = element<HTMLInputElement>("terminal-font-size");
 const scrollback = element<HTMLInputElement>("terminal-scrollback");
+const reopenDevices = element<HTMLInputElement>("reopen-devices");
 element("terminal-settings").addEventListener("click", () => {
   selectedTheme.value = settings.theme;
   fontSize.value = String(settings.fontSize);
   scrollback.value = String(settings.scrollback);
+  reopenDevices.checked = Boolean(settings.reopenDevices);
   settingsDialog.showModal();
 });
 
@@ -835,8 +916,13 @@ systemTheme.addEventListener("change", () => {
 });
 element("terminal-settings-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  settings = { theme: selectedTheme.value as TerminalSettings["theme"], fontSize: fontSize.valueAsNumber, scrollback: scrollback.valueAsNumber };
+  settings = {
+    theme: selectedTheme.value as TerminalSettings["theme"], fontSize: fontSize.valueAsNumber,
+    scrollback: scrollback.valueAsNumber, reopenDevices: reopenDevices.checked,
+  };
   localStorage.setItem(keys.settings, JSON.stringify(settings));
+  if (settings.reopenDevices) rememberOpenDevices();
+  else localStorage.removeItem(keys.reopen);
   settingsDialog.close();
   updateTerminalSettings();
 });
@@ -967,6 +1053,22 @@ removeDialog.addEventListener("cancel", (event) => {
   if (removeConfirm.disabled) event.preventDefault();
 });
 search.addEventListener("input", renderDevices);
+bindDeviceManager({
+  list: () => profiles,
+  set: (devices) => {
+    profiles = devices;
+    renderDevices();
+  },
+  connect: (devices) => {
+    const used = sessions.filter((session) => session.state !== "ended").length;
+    if (devices.length + used > 16) throw new Error("Choose fewer devices or close some sessions.");
+    for (const device of devices) openSession(device, device.name);
+    requestAnimationFrame(() => fitTerminals(true));
+  },
+});
+bindCommandLibrary((name, body) => {
+  if (active?.state === "open") reviewInput(active, body, false, name);
+}, () => active?.state === "open");
 let fitFrame = 0;
 new ResizeObserver(() => {
   cancelAnimationFrame(fitFrame);
@@ -977,6 +1079,7 @@ renderSessions();
 void desktop.listProfiles().then((result) => {
   profiles = result;
   renderDevices();
+  restoreOpenDevices();
 }).catch((error: unknown) => {
   libraryError = errorMessage(error);
   renderDevices();

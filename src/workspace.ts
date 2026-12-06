@@ -7,6 +7,7 @@ export interface TerminalSettings {
   theme: Theme;
   fontSize: number;
   scrollback: number;
+  reopenDevices?: boolean;
 }
 
 export interface SessionDescriptor {
@@ -26,6 +27,7 @@ export const keys = {
   settings: "switchyard-terminal-v1",
   snapshots: "switchyard-snapshots-v1",
   notes: "switchyard-notes-v1",
+  reopen: "switchyard-reopen-devices-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {

@@ -22,6 +22,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             profiles::list_profiles,
             profiles::save_profile,
+            profiles::update_profiles,
             profiles::delete_profile,
             profiles::import_profiles,
             exports::save_text,

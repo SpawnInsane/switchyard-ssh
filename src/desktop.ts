@@ -1,5 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
+export { isTauri as isDesktop };
+
 export interface Endpoint {
   host: string;
   username: string;
@@ -33,6 +35,12 @@ export interface ProfileFields extends Endpoint {
 
 export interface Profile extends ProfileFields {
   id: string;
+}
+
+export interface ProfileEdit {
+  group?: string;
+  username?: string;
+  port?: { mode: "default" } | { mode: "explicit"; value: number };
 }
 
 export type SessionKind = "ssh" | "sftp" | "local" | "serial";
@@ -76,6 +84,22 @@ export async function deleteProfile(id: string): Promise<Profile[]> {
   return next;
 }
 
+export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<Profile[]> {
+  if (isTauri()) return invoke("update_profiles", { ids, edit });
+  const selected = new Set(ids);
+  const profiles = await listProfiles();
+  if (profiles.filter((profile) => selected.has(profile.id)).length !== selected.size) {
+    throw new Error("One or more selected devices no longer exist.");
+  }
+  const next = profiles.map((profile) => selected.has(profile.id) ? {
+    ...profile,
+    group: edit.group?.trim() ?? profile.group,
+    username: edit.username?.trim() ?? profile.username,
+    port: edit.port ? edit.port.mode === "explicit" ? edit.port.value : null : profile.port,
+  } : profile);
+  localStorage.setItem(previewKey, JSON.stringify(next));
+  return next;
+}
 export async function startSession(
   endpoint: Endpoint | null,
   kind: SessionKind,
@@ -123,6 +147,7 @@ export async function importProfiles(entries: ProfileFields[]): Promise<Profile[
 
 const exportNames = {
   profiles: "switchyard-devices.json",
+  commands: "switchyard-commands.json",
   transcript: "switchyard-transcript.txt",
   notes: "switchyard-notes.txt",
 };
