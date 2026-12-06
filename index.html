@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#0b111a">
+    <title>Switchyard SSH</title>
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" aria-label="Device library">
+        <div class="brand">
+          <div class="brand-mark" data-icon="terminal"></div>
+          <div>
+            <div class="brand-name">Switchyard</div>
+            <div class="brand-subtitle">SSH WORKSPACE</div>
+          </div>
+        </div>
+
+        <div class="library-toolbar">
+          <h2>Devices</h2>
+          <button type="button" class="icon-button add-device" id="add-device" title="Add device" aria-label="Add device" data-icon="plus"></button>
+        </div>
+        <label class="search">
+          <span data-icon="search"></span>
+          <input id="device-search" placeholder="Search devices" aria-label="Search devices" autocomplete="off">
+        </label>
+        <div id="devices" class="devices"></div>
+        <div class="sidebar-footer">
+          <button type="button" class="quick-connect" id="quick-connect">
+            <span data-icon="bolt"></span>
+            <span>Quick connect</span>
+          </button>
+        </div>
+      </aside>
+
+      <main class="workspace">
+        <header class="workspace-header">
+          <h1><span data-icon="panels"></span>Workspace</h1>
+          <button type="button" class="button primary" id="header-connect"><span data-icon="plus"></span>New connection</button>
+        </header>
+        <div class="tab-bar" id="tab-bar" hidden>
+          <div class="tabs" id="tabs" aria-label="Open SSH sessions"></div>
+          <button type="button" class="icon-button" id="tab-connect" title="New connection" aria-label="New connection" data-icon="plus"></button>
+        </div>
+        <section class="terminal-surface" aria-label="SSH terminal">
+          <div class="welcome" id="welcome">
+            <div class="welcome-icon" data-icon="terminal"></div>
+            <h2>Open an SSH session</h2>
+            <p>Connect to a saved device or enter an address for a one-time session.</p>
+            <div class="welcome-actions">
+              <button type="button" class="button primary" id="welcome-connect"><span data-icon="bolt"></span>Quick connect</button>
+              <button type="button" class="button secondary" id="welcome-add"><span data-icon="plus"></span>Add device</button>
+            </div>
+          </div>
+          <div class="session-panes" id="panes"></div>
+        </section>
+        <footer class="status-bar">
+          <div class="status-summary"><span class="status-dot" id="status-dot"></span><span id="status" role="status">Ready</span></div>
+          <button class="button small secondary" id="session-action" type="button" hidden></button>
+          <span id="session-count"></span>
+        </footer>
+      </main>
+    </div>
+
+    <dialog id="connection-dialog" aria-labelledby="dialog-title">
+      <form id="connection-form">
+        <header class="dialog-header">
+          <h2 id="dialog-title"></h2>
+          <button type="button" class="icon-button" id="dialog-close" aria-label="Close dialog" data-icon="close"></button>
+        </header>
+        <div class="dialog-fields">
+          <label id="field-name">Device name<input id="name" name="name" maxlength="80" placeholder="Core switch"></label>
+          <label>Host or SSH alias<input id="host" name="host" maxlength="253" placeholder="router.example.net" autocomplete="off" spellcheck="false" required></label>
+          <div class="field-row">
+            <label>Username <span class="optional">Optional</span><input name="username" maxlength="128" placeholder="SSH default" autocomplete="off" spellcheck="false"></label>
+            <label>Port <span class="optional">Optional</span><input type="number" name="port" min="1" max="65535" placeholder="SSH default"></label>
+          </div>
+          <label id="field-group">Group <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab"></label>
+          <p class="form-error" id="form-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer">
+          <button type="button" class="button danger" id="delete-device" hidden>Remove device</button>
+          <div class="dialog-actions">
+            <button type="button" class="button secondary" id="dialog-cancel">Cancel</button>
+            <button type="submit" class="button primary" id="dialog-submit"></button>
+          </div>
+        </footer>
+      </form>
+    </dialog>
+    <dialog id="remove-dialog" aria-labelledby="remove-title">
+      <div class="dialog-header"><h2 id="remove-title">Remove saved device?</h2></div>
+      <p class="remove-description" id="remove-description"></p>
+      <div class="dialog-footer">
+        <div class="dialog-actions">
+          <button type="button" class="button secondary" id="remove-cancel">Cancel</button>
+          <button type="button" class="button danger" id="remove-confirm">Remove device</button>
+        </div>
+      </div>
+    </dialog>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
