@@ -37,10 +37,44 @@
       <main class="workspace">
         <header class="workspace-header">
           <h1><span data-icon="panels"></span>Workspace</h1>
+          <div class="workspace-controls">
+            <label class="layout-picker">Layout
+              <select id="layout" aria-label="Terminal layout">
+                <option value="tabs">Tabs</option>
+                <option value="columns">Columns</option>
+                <option value="rows">Rows</option>
+              </select>
+            </label>
+            <button class="button secondary" id="manage-sessions" type="button">Sessions</button>
+            <details id="tools-menu" class="tools-menu">
+              <summary class="button secondary">Tools</summary>
+              <div class="tools-popover">
+                <button type="button" id="local-shell">Local shell</button>
+                <button type="button" id="serial-console">Serial console</button>
+                <button type="button" id="terminal-find">Find in terminal</button>
+                <button type="button" id="terminal-hex">Inspect received bytes</button>
+                <button type="button" id="compose-terminal">Compose input</button>
+                <button type="button" id="session-logging">Start session log</button>
+                <button type="button" id="export-transcript">Save transcript</button>
+                <button type="button" id="import-devices">Import devices</button>
+                <button type="button" id="export-devices">Export devices</button>
+                <button type="button" id="terminal-settings">Terminal settings</button>
+                <button type="button" id="open-notes">Scratchpad</button>
+              </div>
+            </details>
+          </div>
         </header>
         <div class="tab-bar" id="tab-bar" hidden>
           <div class="tabs" id="tabs" aria-label="Open SSH sessions"></div>
         </div>
+        <form id="find-bar" class="find-bar" hidden>
+          <input id="find-term" type="search" placeholder="Find text in the active terminal" aria-label="Find terminal text" maxlength="200">
+          <label><input id="find-case" type="checkbox"> Match case</label>
+          <button type="button" class="button small secondary" id="find-previous">Previous</button>
+          <button type="submit" class="button small secondary">Next</button>
+          <span id="find-result" role="status"></span>
+          <button type="button" class="icon-button" id="find-close" aria-label="Close terminal search" data-icon="close"></button>
+        </form>
         <section class="terminal-surface" aria-label="SSH terminal">
           <div class="welcome" id="welcome">
             <div class="welcome-icon" data-icon="terminal"></div>
@@ -52,6 +86,7 @@
         </section>
         <footer class="status-bar">
           <div class="status-summary"><span class="status-dot" id="status-dot"></span><span id="status" role="status">Ready</span></div>
+          <button class="button small secondary" id="show-log-path" type="button" hidden>Log file</button>
           <button class="button small secondary" id="session-action" type="button" hidden></button>
           <span id="session-count"></span>
         </footer>
@@ -72,6 +107,41 @@
             <label>Port <span class="optional">Optional</span><input type="number" name="port" min="1" max="65535" placeholder="SSH default"></label>
           </div>
           <label id="field-group">Group <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab"></label>
+          <label id="field-protocol">Protocol
+            <select id="protocol"><option value="ssh">SSH terminal</option><option value="sftp">SFTP</option></select>
+          </label>
+          <details id="connection-options" class="connection-options">
+            <summary>SSH options</summary>
+            <div class="option-fields">
+              <label>Identity file<input name="identityFile" maxlength="4096" placeholder="OpenSSH private key path"></label>
+              <label>Certificate file<input name="certificateFile" maxlength="4096" placeholder="OpenSSH certificate path"></label>
+              <label>Jump host<input name="jumpHost" maxlength="253" placeholder="Hostname or OpenSSH alias"></label>
+              <div class="field-row">
+                <label>Keepalive (seconds)<input name="keepAlive" type="number" min="1" max="3600"></label>
+                <label>Local SOCKS port<input name="socksPort" type="number" min="1" max="65535"></label>
+              </div>
+              <div class="check-options">
+                <label><input name="compression" type="checkbox"> Compression</label>
+                <label><input name="forwardAgent" type="checkbox"> Agent forwarding</label>
+                <label><input name="forwardX11" type="checkbox"> X11 forwarding</label>
+              </div>
+              <label>TCP forwarding
+                <select name="forwardDirection" id="forward-direction">
+                  <option value="">Use OpenSSH config</option>
+                  <option value="local">Local to remote</option>
+                  <option value="remote">Remote to local</option>
+                </select>
+              </label>
+              <div id="forward-fields" class="option-fields" hidden>
+                <label>Destination host<input name="forwardHost" maxlength="253" placeholder="127.0.0.1"></label>
+                <div class="field-row">
+                  <label>Listen port<input name="listenPort" type="number" min="1" max="65535"></label>
+                  <label>Destination port<input name="targetPort" type="number" min="1" max="65535"></label>
+                </div>
+                <p>The requested listener binds to loopback.</p>
+              </div>
+            </div>
+          </details>
           <p class="form-error" id="form-error" role="alert" hidden></p>
         </div>
         <footer class="dialog-footer">
@@ -82,6 +152,107 @@
           </div>
         </footer>
       </form>
+    </dialog>
+    <input id="import-file" type="file" accept=".json,.csv,.tsv,text/csv,text/tab-separated-values,application/json" hidden>
+    <dialog id="session-manager" aria-labelledby="session-manager-title">
+      <header class="dialog-header">
+        <h2 id="session-manager-title">Sessions</h2>
+        <button type="button" class="icon-button" data-dismiss="session-manager" aria-label="Close sessions" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <label>Filter sessions<input id="session-filter" type="search" autocomplete="off"></label>
+        <div id="session-list"></div>
+        <div class="inline-controls">
+          <button type="button" class="button small secondary" id="disconnect-selected">Disconnect selected</button>
+          <button type="button" class="button small secondary" id="close-selected">Close selected</button>
+        </div>
+        <h3>Workspace snapshots</h3>
+        <div class="inline-controls">
+          <input id="snapshot-name" aria-label="Snapshot name" maxlength="60" placeholder="Snapshot name">
+          <button type="button" class="button small secondary" id="save-workspace">Save layout</button>
+        </div>
+        <div class="inline-controls">
+          <select id="workspaces" aria-label="Saved layouts"></select>
+          <button type="button" class="button small secondary" id="restore-workspace">Open layout</button>
+          <button type="button" class="button small secondary" id="delete-workspace">Remove</button>
+        </div>
+        <p class="form-error" id="workspace-error" role="alert" hidden></p>
+      </div>
+    </dialog>
+    <dialog id="settings-dialog" aria-labelledby="settings-title">
+      <form id="terminal-settings-form">
+        <header class="dialog-header"><h2 id="settings-title">Terminal settings</h2></header>
+        <div class="dialog-fields">
+          <label>Color scheme
+            <select name="theme" id="terminal-theme"><option value="dark">Switchyard dark</option><option value="light">Light</option><option value="solarized">Solarized dark</option><option value="system">Follow system</option></select>
+          </label>
+          <div class="field-row">
+            <label>Font size<input name="fontSize" id="terminal-font-size" type="number" min="10" max="32" required></label>
+            <label>Scrollback lines<input name="scrollback" id="terminal-scrollback" type="number" min="100" max="128000" required></label>
+          </div>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="settings-dialog">Cancel</button>
+          <button type="submit" class="button primary">Apply</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="paste-dialog" aria-labelledby="paste-title">
+      <header class="dialog-header"><h2 id="paste-title">Review multiline paste</h2></header>
+      <div class="dialog-fields"><label id="paste-target">Paste into terminal</label>
+        <textarea id="paste-text" aria-labelledby="paste-target" rows="8" spellcheck="false"></textarea>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" data-dismiss="paste-dialog">Cancel</button>
+        <button type="button" class="button primary" id="paste-confirm">Paste</button>
+      </div></footer>
+    </dialog>
+    <dialog id="serial-dialog" aria-labelledby="serial-title">
+      <form id="serial-form">
+        <header class="dialog-header"><h2 id="serial-title">Serial console</h2></header>
+        <div class="dialog-fields">
+          <label>Port<input name="port" id="serial-port" list="serial-ports" required placeholder="/dev/ttyUSB0 or COM3" autocomplete="off"><datalist id="serial-ports"></datalist></label>
+          <div class="field-row">
+            <label>Baud rate<input name="baud" type="number" min="50" max="4000000" value="9600" required></label>
+            <label>Data bits<select name="dataBits"><option selected>8</option><option>7</option><option>6</option><option>5</option></select></label>
+          </div>
+          <div class="field-row">
+            <label>Parity<select name="parity"><option value="none">None</option><option value="even">Even</option><option value="odd">Odd</option></select></label>
+            <label>Stop bits<select name="stopBits"><option>1</option><option>2</option></select></label>
+          </div>
+          <label>Flow control<select name="flow"><option value="none">None</option><option value="hardware">RTS/CTS</option><option value="software">XON/XOFF</option></select></label>
+          <p class="form-error" id="serial-error" role="status" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="serial-dialog">Cancel</button>
+          <button type="submit" class="button primary">Open console</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="hex-dialog" aria-labelledby="hex-title">
+      <header class="dialog-header"><h2 id="hex-title">Received bytes</h2>
+        <button type="button" class="icon-button" data-dismiss="hex-dialog" aria-label="Close byte inspector" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields"><p id="hex-summary"></p><pre id="hex-output" tabindex="0"></pre></div>
+    </dialog>
+    <dialog id="notes-dialog" aria-labelledby="notes-title">
+      <header class="dialog-header"><h2 id="notes-title">Scratchpad</h2>
+        <button type="button" class="icon-button" data-dismiss="notes-dialog" aria-label="Close scratchpad" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields"><textarea id="notes-text" aria-label="Workspace notes" rows="12" spellcheck="false" maxlength="200000"></textarea></div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="export-notes">Save as text</button>
+        <button type="button" class="button primary" data-dismiss="notes-dialog">Done</button>
+      </div></footer>
+    </dialog>
+    <dialog id="log-dialog" aria-labelledby="log-title">
+      <header class="dialog-header"><h2 id="log-title">Session log</h2></header>
+      <div class="dialog-fields"><p>Logs can contain device output and commands echoed by the remote terminal.</p>
+        <label>File path<input id="log-path" readonly></label>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button primary" data-dismiss="log-dialog">Done</button>
+      </div></footer>
     </dialog>
     <dialog id="remove-dialog" aria-labelledby="remove-title">
       <div class="dialog-header"><h2 id="remove-title">Remove saved device?</h2></div>

@@ -4,6 +4,26 @@ export interface Endpoint {
   host: string;
   username: string;
   port: number | null;
+  options?: SshOptions;
+}
+
+export interface SshOptions {
+  identityFile: string;
+  certificateFile: string;
+  jumpHost: string;
+  keepAlive: number | null;
+  socksPort: number | null;
+  compression: boolean;
+  forwardAgent: boolean;
+  forwardX11: boolean;
+  tcpForward?: TcpForward | null;
+}
+
+interface TcpForward {
+  direction: "local" | "remote";
+  listenPort: number;
+  targetHost: string;
+  targetPort: number;
 }
 
 export interface ProfileFields extends Endpoint {
@@ -15,7 +35,18 @@ export interface Profile extends ProfileFields {
   id: string;
 }
 
-export type SessionEvent = { type: "output"; data: string } | { type: "exit"; status: string };
+export type SessionKind = "ssh" | "sftp" | "local" | "serial";
+export interface SerialOptions {
+  port: string;
+  baud: number;
+  dataBits: number;
+  stopBits: number;
+  parity: string;
+  flow: string;
+}
+export type SessionEvent = { type: "output"; data: string }
+  | { type: "exit"; status: string }
+  | { type: "logError"; message: string };
 
 interface TerminalSize {
   cols: number;
@@ -46,13 +77,20 @@ export async function deleteProfile(id: string): Promise<Profile[]> {
 }
 
 export async function startSession(
-  endpoint: Endpoint,
+  endpoint: Endpoint | null,
+  kind: SessionKind,
+  serial: SerialOptions | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
 ): Promise<string> {
-  if (!isTauri()) throw new Error("Open the desktop app to start an SSH session.");
+  if (!isTauri()) throw new Error("Open the desktop app to start a terminal session.");
   const output = new Channel<SessionEvent>(onEvent);
-  return invoke("start_session", { endpoint, ...size, output });
+  if (kind === "serial") return invoke("start_serial_session", { options: serial, output });
+  return invoke("start_session", { endpoint, kind, ...size, output });
+}
+
+export function listSerialPorts(): Promise<string[]> {
+  return isTauri() ? invoke("list_serial_ports") : Promise.resolve([]);
 }
 
 export function writeSession(id: string, bytes: Uint8Array): Promise<void> {
@@ -65,4 +103,37 @@ export function resizeSession(id: string, size: TerminalSize): Promise<void> {
 
 export function closeSession(id: string): Promise<void> {
   return invoke("close_session", { id });
+}
+
+export function setLogging(id: string, enabled: boolean): Promise<string | null> {
+  return invoke("set_session_logging", { id, enabled });
+}
+
+export async function importProfiles(entries: ProfileFields[]): Promise<Profile[]> {
+  if (isTauri()) return invoke("import_profiles", { entries });
+  const profiles = await listProfiles();
+  for (const entry of entries) {
+    if (!profiles.some(({ id: _, ...fields }) => JSON.stringify(fields) === JSON.stringify(entry))) {
+      profiles.push({ ...entry, id: crypto.randomUUID() });
+    }
+  }
+  localStorage.setItem(previewKey, JSON.stringify(profiles));
+  return profiles;
+}
+
+const exportNames = {
+  profiles: "switchyard-devices.json",
+  transcript: "switchyard-transcript.txt",
+  notes: "switchyard-notes.txt",
+};
+
+export async function saveText(kind: keyof typeof exportNames, text: string): Promise<boolean> {
+  if (isTauri()) return invoke("save_text", { kind, text });
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  const download = document.createElement("a");
+  download.href = url;
+  download.download = exportNames[kind];
+  download.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return true;
 }

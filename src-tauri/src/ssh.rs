@@ -1,54 +1,75 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
+use serial2::{CharSize, FlowControl, Parity, SerialPort, Settings, StopBits};
 use std::{
     collections::HashMap,
+    fs::File,
     io::{Read, Write},
     net::Ipv6Addr,
-    sync::{Arc, Mutex},
+    path::Path,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
+    time::Duration,
 };
-use tauri::ipc::Channel;
+use tauri::{Manager, ipc::Channel};
 use uuid::Uuid;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Endpoint {
     host: String,
     username: String,
     port: Option<u16>,
+    #[serde(default)]
+    options: SshOptions,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+struct SshOptions {
+    identity_file: String,
+    certificate_file: String,
+    jump_host: String,
+    keep_alive: Option<u16>,
+    compression: bool,
+    forward_agent: bool,
+    forward_x11: bool,
+    socks_port: Option<u16>,
+    tcp_forward: Option<TcpForward>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct TcpForward {
+    direction: ForwardDirection,
+    listen_port: u16,
+    target_host: String,
+    target_port: u16,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum ForwardDirection {
+    Local,
+    Remote,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SessionKind {
+    #[default]
+    Ssh,
+    Sftp,
+    Local,
 }
 
 impl Endpoint {
     pub fn validated(mut self) -> Result<Self, String> {
-        let host = self.host.trim();
-        self.host = host
-            .strip_prefix('[')
-            .and_then(|part| part.strip_suffix(']'))
-            .filter(|part| part.parse::<Ipv6Addr>().is_ok())
-            .unwrap_or(host)
-            .to_owned();
-
-        let hostname = self
-            .host
-            .split_once('%')
-            .map_or(self.host.as_str(), |(host, _)| host);
-        let ipv6 = hostname.parse::<Ipv6Addr>().is_ok()
-            && self.host.split_once('%').is_none_or(|(_, zone)| {
-                !zone.is_empty()
-                    && zone
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
-            });
-        let dns = self
-            .host
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_alphanumeric)
-            && self
-                .host
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte));
-        if self.host.len() > 253 || !(dns || ipv6) {
+        self.host = normalize_host(&self.host);
+        if !is_valid_host(&self.host) {
             return Err("Enter a hostname, SSH config alias, or IPv4/IPv6 address.".into());
         }
 
@@ -65,40 +86,216 @@ impl Endpoint {
         if self.port == Some(0) {
             return Err("The SSH port must be between 1 and 65535.".into());
         }
+        self.options.validate()?;
         Ok(self)
     }
 
-    fn command(&self) -> CommandBuilder {
-        let mut command = CommandBuilder::new(ssh_executable());
-        command.args([
-            "-tt",
-            "-o",
-            "StrictHostKeyChecking=ask",
-            "-o",
-            "ConnectTimeout=15",
-        ]);
+    fn command(&self, kind: SessionKind) -> CommandBuilder {
+        let (program, port_flag) = match kind {
+            SessionKind::Ssh => (executable("ssh"), "-p"),
+            SessionKind::Sftp => (executable("sftp"), "-P"),
+            SessionKind::Local => unreachable!("local sessions do not use an endpoint"),
+        };
+        let mut command = CommandBuilder::new(program);
+        if matches!(kind, SessionKind::Ssh) {
+            command.arg("-tt");
+        }
+        command.args(["-o", "StrictHostKeyChecking=ask", "-o", "ConnectTimeout=15"]);
+        self.options.apply(&mut command, kind);
         if let Some(port) = self.port {
-            command.arg("-p");
-            command.arg(port.to_string());
+            command.args([port_flag, &port.to_string()]);
         }
         if !self.username.is_empty() {
-            command.args(["-l", &self.username]);
+            command.args(["-o", &format!("User={}", self.username)]);
         }
-        command.args(["--", &self.host]);
+        let destination = match kind {
+            SessionKind::Sftp if self.host.contains(':') => format!("[{}]", self.host),
+            _ => self.host.clone(),
+        };
+        command.args(["--", &destination]);
         command.env("TERM", "xterm-256color");
         command.env("SSH_ASKPASS_REQUIRE", "never");
         command
     }
 }
 
-fn ssh_executable() -> &'static str {
-    if cfg!(windows) { "ssh.exe" } else { "ssh" }
+fn normalize_host(host: &str) -> String {
+    let host = host.trim();
+    host.strip_prefix('[')
+        .and_then(|part| part.strip_suffix(']'))
+        .filter(|part| is_ipv6_destination(part))
+        .unwrap_or(host)
+        .to_owned()
 }
 
+fn is_valid_host(host: &str) -> bool {
+    let dns = host
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte));
+    host.len() <= 253 && (dns || is_ipv6_destination(host))
+}
+
+fn is_ipv6_destination(host: &str) -> bool {
+    let (address, scope) = host
+        .split_once('%')
+        .map_or((host, None), |(address, scope)| (address, Some(scope)));
+    address.parse::<Ipv6Addr>().is_ok()
+        && scope.is_none_or(|zone| {
+            !zone.is_empty()
+                && zone
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
+        })
+}
+
+impl SshOptions {
+    fn validate(&mut self) -> Result<(), String> {
+        for path in [&mut self.identity_file, &mut self.certificate_file] {
+            *path = path.trim().into();
+            if path.len() > 4096 || path.chars().any(|ch| ch.is_control() || ch == '"') {
+                return Err("Enter a valid identity or certificate file path.".into());
+            }
+        }
+        self.jump_host = self.jump_host.trim().into();
+        // Accept one trusted OpenSSH alias. Full proxy syntax belongs in ssh_config.
+        if !self.jump_host.is_empty()
+            && (self.jump_host.len() > 253
+                || !self.jump_host.as_bytes()[0].is_ascii_alphanumeric()
+                || !self
+                    .jump_host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)))
+        {
+            return Err("Enter a hostname or OpenSSH alias for the jump host.".into());
+        }
+        if self
+            .keep_alive
+            .is_some_and(|seconds| !(1..=3600).contains(&seconds))
+            || self.socks_port == Some(0)
+        {
+            return Err("Use a keepalive of 1–3600 seconds and a SOCKS port of 1–65535.".into());
+        }
+        if let Some(forward) = &mut self.tcp_forward {
+            forward.target_host = normalize_host(&forward.target_host);
+            if !is_valid_host(&forward.target_host)
+                || forward.listen_port == 0
+                || forward.target_port == 0
+            {
+                return Err("Enter a destination host and valid ports for TCP forwarding.".into());
+            }
+        }
+        Ok(())
+    }
+
+    fn apply(&self, command: &mut CommandBuilder, kind: SessionKind) {
+        if !self.identity_file.is_empty() {
+            command.args(["-i", &self.identity_file]);
+        }
+        if !self.certificate_file.is_empty() {
+            command.args([
+                "-o",
+                &format!("CertificateFile=\"{}\"", self.certificate_file),
+            ]);
+        }
+        if !self.jump_host.is_empty() {
+            command.args(["-J", &self.jump_host]);
+        }
+        if let Some(seconds) = self.keep_alive {
+            command.args([
+                "-o",
+                &format!("ServerAliveInterval={seconds}"),
+                "-o",
+                "ServerAliveCountMax=3",
+            ]);
+        }
+        if self.compression {
+            command.arg("-C");
+        }
+        if self.forward_agent {
+            command.arg("-A");
+        }
+        if matches!(kind, SessionKind::Ssh) {
+            if self.forward_x11 {
+                command.arg("-X");
+            }
+            if let Some(port) = self.socks_port {
+                command.args(["-D", &format!("127.0.0.1:{port}")]);
+            }
+            if let Some(forward) = &self.tcp_forward {
+                let flag = match forward.direction {
+                    ForwardDirection::Local => "-L",
+                    ForwardDirection::Remote => "-R",
+                };
+                let target = if forward.target_host.contains(':') {
+                    format!("[{}]", forward.target_host)
+                } else {
+                    forward.target_host.clone()
+                };
+                command.args([
+                    flag,
+                    &format!(
+                        "127.0.0.1:{}:{target}:{}",
+                        forward.listen_port, forward.target_port
+                    ),
+                ]);
+            }
+            if self.socks_port.is_some() || self.tcp_forward.is_some() {
+                command.args(["-o", "ExitOnForwardFailure=yes"]);
+            }
+        }
+    }
+}
+
+fn executable(name: &str) -> String {
+    if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.into()
+    }
+}
+
+fn local_shell() -> CommandBuilder {
+    let program = if cfg!(windows) {
+        std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into())
+    } else {
+        std::env::var("SHELL")
+            .ok()
+            .filter(|path| Path::new(path).is_absolute())
+            .unwrap_or_else(|| "/bin/sh".into())
+    };
+    let mut command = CommandBuilder::new(program);
+    command.env("TERM", "xterm-256color");
+    command
+}
+
+type SessionLog = Arc<Mutex<Option<(File, std::path::PathBuf)>>>;
+
 struct Session {
-    master: Box<dyn MasterPty + Send>,
+    master: Option<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
-    killer: Box<dyn ChildKiller + Send + Sync>,
+    stop: SessionStop,
+    log: SessionLog,
+}
+
+enum SessionStop {
+    Process(Box<dyn ChildKiller + Send + Sync>),
+    Serial(Arc<AtomicBool>),
+}
+
+impl SessionStop {
+    fn stop(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Process(killer) => killer.kill(),
+            Self::Serial(cancelled) => {
+                cancelled.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+    }
 }
 
 #[derive(Clone, Default)]
@@ -108,9 +305,9 @@ impl Sessions {
     fn close(&self, id: Uuid) -> Result<(), String> {
         if let Some(session) = self.0.lock().map_err(|err| err.to_string())?.get_mut(&id) {
             session
-                .killer
-                .kill()
-                .map_err(|err| format!("Could not stop SSH: {err}"))?;
+                .stop
+                .stop()
+                .map_err(|err| format!("Could not stop the session: {err}"))?;
         }
         Ok(())
     }
@@ -118,7 +315,7 @@ impl Sessions {
     pub fn close_all(&self) {
         if let Ok(mut sessions) = self.0.lock() {
             for session in sessions.values_mut() {
-                let _ = session.killer.kill();
+                let _ = session.stop.stop();
             }
         }
     }
@@ -138,6 +335,7 @@ impl Sessions {
 pub enum SessionEvent {
     Output { data: String },
     Exit { status: String },
+    LogError { message: String },
 }
 
 fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
@@ -155,15 +353,23 @@ fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
 #[tauri::command]
 pub fn start_session(
     state: tauri::State<'_, Sessions>,
-    endpoint: Endpoint,
+    endpoint: Option<Endpoint>,
+    kind: SessionKind,
     cols: u16,
     rows: u16,
     output: Channel<SessionEvent>,
 ) -> Result<Uuid, String> {
-    let endpoint = endpoint.validated()?;
+    let command = match kind {
+        SessionKind::Local => local_shell(),
+        _ => endpoint
+            .ok_or("Enter a remote destination.")?
+            .validated()?
+            .command(kind),
+    };
+    let program = command.get_argv()[0].to_string_lossy().into_owned();
     let mut sessions = state.0.lock().map_err(|err| err.to_string())?;
     if sessions.len() >= 16 {
-        return Err("Close an open SSH session before starting another.".into());
+        return Err("Close an open session before starting another.".into());
     }
 
     let pair = native_pty_system()
@@ -174,24 +380,20 @@ pub fn start_session(
         .try_clone_reader()
         .map_err(|err| err.to_string())?;
     let writer = pair.master.take_writer().map_err(|err| err.to_string())?;
-    let mut child = pair
-        .slave
-        .spawn_command(endpoint.command())
-        .map_err(|err| {
-            format!(
-                "Could not start OpenSSH. Make sure {} is available on PATH. ({err})",
-                ssh_executable()
-            )
-        })?;
+    let mut child = pair.slave.spawn_command(command).map_err(|err| {
+        format!("Could not start {program}. Check that it is installed and available. ({err})")
+    })?;
     drop(pair.slave);
 
     let id = Uuid::new_v4();
+    let log = SessionLog::default();
     sessions.insert(
         id,
         Session {
-            master: pair.master,
+            master: Some(pair.master),
             writer: Arc::new(Mutex::new(writer)),
-            killer: child.clone_killer(),
+            stop: SessionStop::Process(child.clone_killer()),
+            log: log.clone(),
         },
     );
     drop(sessions);
@@ -208,12 +410,7 @@ pub fn start_session(
                 match reader.read(&mut buffer) {
                     Ok(0) => break,
                     Ok(len) if receiver_open => {
-                        if event_sink
-                            .send(SessionEvent::Output {
-                                data: STANDARD.encode(&buffer[..len]),
-                            })
-                            .is_err()
-                        {
+                        if !send_output(&event_sink, &log, &buffer[..len]) {
                             receiver_open = false;
                             let _ = reader_state.close(id);
                         }
@@ -255,6 +452,240 @@ pub fn start_session(
     Ok(id)
 }
 
+fn send_output(channel: &Channel<SessionEvent>, log: &SessionLog, bytes: &[u8]) -> bool {
+    if let Err(message) = log_output(log, bytes) {
+        let _ = channel.send(SessionEvent::LogError { message });
+    }
+    channel
+        .send(SessionEvent::Output {
+            data: STANDARD.encode(bytes),
+        })
+        .is_ok()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SerialOptions {
+    port: String,
+    baud: u32,
+    data_bits: u8,
+    stop_bits: u8,
+    parity: String,
+    flow: String,
+}
+
+impl SerialOptions {
+    fn open(&self) -> Result<SerialPort, String> {
+        let port = self.port.trim();
+        if !valid_serial_port(port) || !(50..=4_000_000).contains(&self.baud) {
+            return Err("Enter a serial device and a supported baud rate.".into());
+        }
+        let data = match self.data_bits {
+            5 => CharSize::Bits5,
+            6 => CharSize::Bits6,
+            7 => CharSize::Bits7,
+            8 => CharSize::Bits8,
+            _ => return Err("Data bits must be between 5 and 8.".into()),
+        };
+        let stop = match self.stop_bits {
+            1 => StopBits::One,
+            2 => StopBits::Two,
+            _ => return Err("Select one or two stop bits.".into()),
+        };
+        let parity = match &*self.parity {
+            "none" => Parity::None,
+            "odd" => Parity::Odd,
+            "even" => Parity::Even,
+            _ => return Err("Select a serial parity setting.".into()),
+        };
+        let flow = match &*self.flow {
+            "none" => FlowControl::None,
+            "software" => FlowControl::XonXoff,
+            "hardware" => FlowControl::RtsCts,
+            _ => return Err("Select a flow control setting.".into()),
+        };
+        let mut connection = SerialPort::open(port, |mut options: Settings| {
+            options.set_raw();
+            options.set_baud_rate(self.baud)?;
+            options.set_char_size(data);
+            options.set_stop_bits(stop);
+            options.set_parity(parity);
+            options.set_flow_control(flow);
+            Ok(options)
+        })
+        .map_err(|err| format!("Could not open {port}: {err}"))?;
+        connection
+            .set_read_timeout(Duration::from_millis(100))
+            .map_err(|err| err.to_string())?;
+        connection
+            .set_write_timeout(Duration::from_secs(2))
+            .map_err(|err| err.to_string())?;
+        Ok(connection)
+    }
+}
+
+fn valid_serial_port(port: &str) -> bool {
+    if cfg!(windows) {
+        let name = port
+            .strip_prefix(r"\\.\")
+            .unwrap_or(port)
+            .to_ascii_uppercase();
+        return name.strip_prefix("COM").is_some_and(|number| {
+            number.parse::<u16>().is_ok_and(|value| value > 0)
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+        });
+    }
+    [
+        "/dev/tty",
+        "/dev/cu.",
+        "/dev/rfcomm",
+        "/dev/pts/",
+        "/dev/serial/by-id/",
+        "/dev/serial/by-path/",
+    ]
+    .iter()
+    .any(|prefix| {
+        port.strip_prefix(prefix).is_some_and(|name| {
+            !name.is_empty()
+                && name.len() <= 240
+                && name != "."
+                && name != ".."
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.:+-".contains(&byte))
+        })
+    })
+}
+
+#[tauri::command]
+pub fn list_serial_ports() -> Result<Vec<String>, String> {
+    SerialPort::available_ports()
+        .map(|ports| {
+            ports
+                .into_iter()
+                .map(|port| port.to_string_lossy().into_owned())
+                .filter(|port| valid_serial_port(port))
+                .collect()
+        })
+        .map_err(|err| format!("Could not list serial devices: {err}"))
+}
+
+#[tauri::command]
+pub fn start_serial_session(
+    state: tauri::State<'_, Sessions>,
+    options: SerialOptions,
+    output: Channel<SessionEvent>,
+) -> Result<Uuid, String> {
+    let mut sessions = state.0.lock().map_err(|err| err.to_string())?;
+    if sessions.len() >= 16 {
+        return Err("Close an open session before starting another.".into());
+    }
+    let port = options.open()?;
+    let writer = port.try_clone().map_err(|err| err.to_string())?;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let log = SessionLog::default();
+    let id = Uuid::new_v4();
+    sessions.insert(
+        id,
+        Session {
+            master: None,
+            writer: Arc::new(Mutex::new(Box::new(writer))),
+            stop: SessionStop::Serial(cancelled.clone()),
+            log: log.clone(),
+        },
+    );
+    drop(sessions);
+
+    let reader_state = state.inner().clone();
+    let worker = thread::Builder::new()
+        .name("serial-output".into())
+        .spawn(move || {
+            let mut buffer = [0; 4096];
+            let mut status = "Serial connection closed".to_owned();
+            while !cancelled.load(Ordering::Relaxed) {
+                match port.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(len) => {
+                        if !send_output(&output, &log, &buffer[..len]) {
+                            break;
+                        }
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::Interrupted
+                                | std::io::ErrorKind::WouldBlock
+                        ) => {}
+                    Err(err) => {
+                        status = format!("Serial connection ended: {err}");
+                        break;
+                    }
+                }
+            }
+            drop(port);
+            reader_state.remove(id);
+            let _ = output.send(SessionEvent::Exit { status });
+        });
+    if let Err(err) = worker {
+        state.remove(id);
+        return Err(format!("Could not start the serial reader: {err}"));
+    }
+    Ok(id)
+}
+
+fn log_output(log: &SessionLog, bytes: &[u8]) -> Result<(), String> {
+    let mut log = log.lock().map_err(|err| err.to_string())?;
+    if let Some((file, _)) = log.as_mut()
+        && let Err(err) = file.write_all(bytes)
+    {
+        *log = None;
+        return Err(format!("Session logging stopped: {err}"));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_session_logging(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Sessions>,
+    id: Uuid,
+    enabled: bool,
+) -> Result<Option<String>, String> {
+    let log = state
+        .0
+        .lock()
+        .map_err(|err| err.to_string())?
+        .get(&id)
+        .ok_or("This session has ended.")?
+        .log
+        .clone();
+    let mut log = log.lock().map_err(|err| err.to_string())?;
+    if !enabled {
+        *log = None;
+        return Ok(None);
+    }
+    if let Some((_, path)) = log.as_ref() {
+        return Ok(Some(path.to_string_lossy().into_owned()));
+    }
+    let directory = app.path().app_log_dir().map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(&directory)
+        .map_err(|err| format!("Could not create log directory: {err}"))?;
+    let path = directory.join(format!("session-{id}-{}.log", Uuid::new_v4()));
+    let mut builder = std::fs::OpenOptions::new();
+    builder.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        builder.mode(0o600);
+    }
+    let file = builder
+        .open(&path)
+        .map_err(|err| format!("Could not create session log: {err}"))?;
+    *log = Some((file, path.clone()));
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
 #[tauri::command]
 pub async fn write_session(
     state: tauri::State<'_, Sessions>,
@@ -291,8 +722,10 @@ pub fn resize_session(
     rows: u16,
 ) -> Result<(), String> {
     let size = terminal_size(cols, rows)?;
-    if let Some(session) = state.0.lock().map_err(|err| err.to_string())?.get(&id) {
-        session.master.resize(size).map_err(|err| err.to_string())?;
+    if let Some(session) = state.0.lock().map_err(|err| err.to_string())?.get(&id)
+        && let Some(master) = &session.master
+    {
+        master.resize(size).map_err(|err| err.to_string())?;
     }
     Ok(())
 }
@@ -307,22 +740,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sftp_uses_its_own_port_flag_and_ipv6_destination_syntax() {
+        let endpoint = Endpoint {
+            host: "[fe80::1%eth0]".into(),
+            username: "operator".into(),
+            port: Some(2222),
+            options: SshOptions {
+                identity_file: "/keys/my key".into(),
+                certificate_file: "/keys/my certificate.pub".into(),
+                jump_host: "lab-gateway".into(),
+                socks_port: Some(1080),
+                forward_x11: true,
+                ..SshOptions::default()
+            },
+        }
+        .validated()
+        .unwrap();
+        let command = endpoint.command(SessionKind::Sftp);
+        let argv = command.get_argv();
+        assert_eq!(argv[0], executable("sftp").as_str());
+        assert!(argv.ends_with(&[
+            "-P".into(),
+            "2222".into(),
+            "-o".into(),
+            "User=operator".into(),
+            "--".into(),
+            "[fe80::1%eth0]".into()
+        ]));
+        assert!(argv.iter().any(|arg| arg == "/keys/my key"));
+        assert!(
+            argv.iter()
+                .any(|arg| arg == "CertificateFile=\"/keys/my certificate.pub\"")
+        );
+        assert!(
+            !argv
+                .iter()
+                .any(|arg| arg == "-tt" || arg == "-X" || arg == "-D")
+        );
+    }
+
+    #[test]
+    fn accepts_console_devices_and_rejects_non_device_paths() {
+        if cfg!(windows) {
+            assert!(valid_serial_port("COM3"));
+            assert!(valid_serial_port(r"\\.\COM20"));
+            assert!(!valid_serial_port("COM0"));
+        } else {
+            assert!(valid_serial_port("/dev/ttyUSB0"));
+            assert!(valid_serial_port("/dev/serial/by-id/usb-a:b"));
+            assert!(!valid_serial_port("/dev/serial/by-id/../ttyUSB0"));
+        }
+        assert!(!valid_serial_port("general.txt"));
+    }
+
+    #[test]
     fn accepts_aliases_and_ipv6_as_literal_destinations() {
         let endpoint = Endpoint {
             host: " [2001:db8::2] ".into(),
             username: " netops ".into(),
             port: Some(2222),
+            options: SshOptions::default(),
         }
         .validated()
         .unwrap();
         assert_eq!(endpoint.host, "2001:db8::2");
-        let command = endpoint.command();
+        let command = endpoint.command(SessionKind::Ssh);
         let args = command.get_argv();
         assert!(args.ends_with(&[
             "-p".into(),
             "2222".into(),
-            "-l".into(),
-            "netops".into(),
+            "-o".into(),
+            "User=netops".into(),
             "--".into(),
             "2001:db8::2".into()
         ]));
@@ -330,14 +818,19 @@ mod tests {
         let alias = Endpoint {
             host: "branch-fw".into(),
             username: "".into(),
+            options: SshOptions::default(),
             port: None,
         }
         .validated()
         .unwrap();
-        let command = alias.command();
+        let command = alias.command(SessionKind::Ssh);
         let args = command.get_argv();
         assert!(args.ends_with(&["--".into(), "branch-fw".into()]));
-        assert!(!args.iter().any(|arg| arg == "-p" || arg == "-l"));
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "-p" || arg.to_string_lossy().starts_with("User="))
+        );
     }
 
     #[test]
@@ -354,6 +847,7 @@ mod tests {
                 Endpoint {
                     host: host.into(),
                     username: "".into(),
+                    options: SshOptions::default(),
                     port: None
                 }
                 .validated()
@@ -364,6 +858,7 @@ mod tests {
             Endpoint {
                 host: "router".into(),
                 username: "-f".into(),
+                options: SshOptions::default(),
                 port: Some(22)
             }
             .validated()
@@ -373,6 +868,7 @@ mod tests {
             Endpoint {
                 host: "router".into(),
                 username: "".into(),
+                options: SshOptions::default(),
                 port: Some(0)
             }
             .validated()

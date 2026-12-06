@@ -21,7 +21,16 @@ To build a desktop package for your current platform, run `npm run tauri build`.
 
 Leave **Username** and **Port** blank to use OpenSSH defaults or values defined in your SSH config. An existing config alias can supply an identity file or jump host. The app prompts for unknown host keys in the terminal. Compare the displayed fingerprint with a trusted copy before accepting. Passwords and key passphrases are entered in the terminal and are never written to saved profiles.
 
-The app stores device profiles in the operating system's application data directory. OpenSSH uses your existing configuration, agent, and known-hosts files. Session output lives in terminal scrollback for the lifetime of the tab.
+- **SFTP** opens from a device's transfer icon or the protocol selector in Quick connect. It uses the system `sftp` client and opens a separate connection.
+- **Layout** tiles terminals in columns or rows. **Sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
+- **Tools** opens local shells and serial consoles, searches and highlights terminal text, records raw session logs, exports selected text or scrollback, and opens a scratchpad. Use `Ctrl+Shift+F` on Linux or Windows and `Cmd+F` on macOS to search. Multiline clipboard paste is reviewed in a dialog before it reaches the terminal.
+- **Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. **Export devices** saves a JSON backup.
+
+The app stores device profiles in the operating system's application data directory. SSH options include identity and certificate paths, a jump host, keepalives, compression, agent and X11 forwarding, a SOCKS listener, and a local or remote TCP forward. Switchyard requests loopback listeners for forwards created in the app. Additional proxy and forwarding rules can come from your OpenSSH config. Authentication and host keys use your existing OpenSSH configuration, agent, and known-hosts files.
+
+Session logging starts on demand. Open **Log file** in the status bar to see the path. A log records terminal output and can include commands or sensitive values that the remote terminal echoes. The byte inspector displays the most recent 4,096 received bytes of a tab. The serial console lists detected ports and lets you enter a device path manually. Your operating system must grant access to the selected port.
+
+The [feature coverage notes](docs/securecrt-coverage.md) track how Switchyard compares with the SecureCRT feature list.
 
 ## Development checks
 

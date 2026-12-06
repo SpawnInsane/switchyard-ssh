@@ -1,0 +1,20 @@
+# SecureCRT feature coverage
+
+Switchyard uses the [SecureCRT feature list](https://www.vandyke.com/products/securecrt/features.html) as a functional reference for its own desktop interface.
+
+| Area | Switchyard support | Remaining work |
+| --- | --- | --- |
+| Workspace | Tabs, row and column tiling, named snapshots, session filtering, status, batch disconnect and close | Moving tabs between windows, cascading, independent tab groups, dockable panels, batch session locking |
+| Device library | Searchable profiles, named groups, saved-device and one-time connections, JSON backup, CSV and TSV import | Nested folders, user-controlled startup and last-session restore, bulk editing, drag-and-drop organization, a separate inline connection bar |
+| SSH connections | SSH2, IPv4 and IPv6, password and keyboard-interactive prompts, identities, certificates, known-host verification, jump hosts, compression, keepalive, agent and X11 forwarding | SSH1; in-app credential vault, password caching, key generation and upload, host-key UI; support for PPK, X.509 and smart cards beyond the installed client |
+| Crypto and authentication | Algorithms, agent identities and GSSAPI depend on the installed OpenSSH build and host configuration | Equivalent coverage for every vendor-listed algorithm and an FIPS-validated distribution |
+| Tunnels and proxies | Local SOCKS listener and a local or remote fixed forward. Extra forwards, proxy commands and custom proxy chains can be configured through OpenSSH | Named reusable proxy profiles, multiple fixed forwards in the editor, and graphical setup for third-party proxies |
+| Terminal display | xterm compatibility, ANSI and true color, UTF-8, mouse reporting, resize propagation, adjustable font and scrollback, terminal themes, text search with highlighting | Dedicated legacy emulations, specialized alternate keyboard modes, NRCS parity, explicit 80/132-column modes, right-to-left parity, raw network mode, width-based font scaling, persistent highlighting rules |
+| Input and accessibility | Standard selection and clipboard, multiline paste review, and an input composer for the active terminal | Graphical keymaps, shortcuts tied to profiles, programmable toolbars, ANSI clipboard formatting, automatic copy, special mouse paste, full accessibility audit |
+| Command workflow | Explicitly send reviewed text to the selected terminal, local shells, persistent scratchpad and text export | Saved command library, custom button bars, command history in the composer, login workflows, script editor and recorder, vendor scripting APIs and multi-session execution |
+| Remote file transfer | Independent interactive SFTP tabs for saved or one-time sessions | Reusing an SSH connection for SFTP, drag-and-drop uploads, ASCII and binary transfer actions, Kermit and the modem protocols, built-in TFTP service |
+| Serial and additional protocols | Serial console with discovered or manually entered ports, configurable line settings, live byte and ASCII inspector | Telnet and TLS variants, RDP, modem dialing, Windows named pipes, synchronized hex and text selection |
+| Logging and printing | On-demand raw output logs and plaintext exports from selection or scrollback | Auto-start, filename templates, rotation, log hooks, launch flags, and local and host-controlled print workflows |
+| Desktop distribution | Tauri targets Windows, macOS, and Linux, with native package tooling | Verified installers across all three systems, update delivery, enterprise installer policy, connection launch URLs, and standalone utilities |
+
+The vendor's licensing, evaluation terms, support contracts and integration with its other products are part of its commercial offering. Switchyard makes no claim of certification or feature parity.

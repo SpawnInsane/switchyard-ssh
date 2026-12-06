@@ -1,10 +1,13 @@
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import "@xterm/xterm/css/xterm.css";
 import "./style.css";
 import * as desktop from "./desktop";
-import type { Endpoint, Profile } from "./desktop";
+import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
+import { keys, parseDevices, readStored } from "./workspace";
+import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -24,26 +27,44 @@ const panes = element("panes");
 const status = element("status");
 const statusDot = element("status-dot");
 const sessionAction = element<HTMLButtonElement>("session-action");
+const layoutPicker = element<HTMLSelectElement>("layout");
+const toolsMenu = element<HTMLDetailsElement>("tools-menu");
+const manager = element<HTMLDialogElement>("session-manager");
+const findBar = element<HTMLFormElement>("find-bar");
+const findTerm = element<HTMLInputElement>("find-term");
+const findCase = element<HTMLInputElement>("find-case");
+const findResult = element("find-result");
+const logToggle = element<HTMLButtonElement>("session-logging");
+const logPathButton = element<HTMLButtonElement>("show-log-path");
+const forwardDirection = element<HTMLSelectElement>("forward-direction");
 
 let profiles: Profile[] = [];
 let editing: Profile | null = null;
 let dialogMode: "quick" | "device" = "quick";
 let libraryError = "";
+let layout: Layout = "tabs";
+let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000 });
+let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 
 type SessionState = "starting" | "open" | "stopping" | "ended";
-interface Session {
-  endpoint: Endpoint;
-  name: string;
+interface Session extends SessionDescriptor {
   pane: HTMLElement;
   terminal: Terminal;
   fit: FitAddon;
+  find: SearchAddon;
   state: SessionState;
   detail: string;
   id: string | null;
   removed: boolean;
   inputQueue: Promise<void>;
+  logging: boolean;
+  logPath: string | null;
+  logPending: boolean;
+  received: Uint8Array;
+  receivedTotal: number;
 }
 const sessions: Session[] = [];
+const selectedSessions = new Set<Session>();
 let active: Session | null = null;
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, content?: string) {
@@ -72,6 +93,14 @@ function address(endpoint: Endpoint) {
     : endpoint.host;
   return `${endpoint.username ? `${endpoint.username}@` : ""}${host}${endpoint.port ? `:${endpoint.port}` : ""}`;
 }
+
+function destination(session: SessionDescriptor) {
+  if (session.kind === "local") return "This computer";
+  if (session.kind === "serial") return session.serial?.port ?? "";
+  return session.endpoint ? address(session.endpoint) : "";
+}
+
+const sessionKinds: Record<SessionKind, string> = { ssh: "SSH", sftp: "SFTP", local: "Local shell", serial: "Serial" };
 
 function renderDevices() {
   devices.replaceChildren();
@@ -111,7 +140,9 @@ function renderDevices() {
       connect.addEventListener("click", () => openSession(profile, profile.name));
       const edit = iconButton("icon-button device-edit", "edit", `Edit ${profile.name}`);
       edit.addEventListener("click", () => showDialog("device", profile));
-      row.append(connect, edit);
+      const transfer = iconButton("icon-button device-edit", "transfer", `Open SFTP for ${profile.name}`);
+      transfer.addEventListener("click", () => openSession(profile, profile.name, "sftp"));
+      row.append(connect, transfer, edit);
       section.append(row);
     }
     devices.append(section);
@@ -127,6 +158,9 @@ function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
   const name = element<HTMLInputElement>("name");
   element("field-name").hidden = quick;
   element("field-group").hidden = quick;
+  element("field-protocol").hidden = !quick;
+  element<HTMLSelectElement>("protocol").value = "ssh";
+  element<HTMLDetailsElement>("connection-options").open = false;
   element("delete-device").hidden = !profile;
   name.required = !quick;
   element("dialog-title").textContent = quick ? "Quick connect" : profile ? "Edit device" : "Add device";
@@ -136,23 +170,59 @@ function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
       const field = form.elements.namedItem(key) as HTMLInputElement;
       field.value = String(profile[key] ?? "");
     }
+    for (const [key, value] of Object.entries(profile.options ?? {})) {
+      const field = form.elements.namedItem(key);
+      if (!(field instanceof HTMLInputElement)) continue;
+      if (field.type === "checkbox") field.checked = value === true;
+      else field.value = String(value ?? "");
+    }
+    const forward = profile.options?.tcpForward;
+    if (forward) {
+      forwardDirection.value = forward.direction;
+      (form.elements.namedItem("forwardHost") as HTMLInputElement).value = forward.targetHost;
+      (form.elements.namedItem("listenPort") as HTMLInputElement).value = String(forward.listenPort);
+      (form.elements.namedItem("targetPort") as HTMLInputElement).value = String(forward.targetPort);
+    }
   }
+  updateForwardFields();
   dialog.showModal();
   element<HTMLInputElement>(quick ? "host" : "name").focus();
 }
+
+function updateForwardFields() {
+  const fields = element("forward-fields");
+  fields.hidden = !forwardDirection.value;
+  for (const input of fields.querySelectorAll("input")) input.required = !fields.hidden;
+}
+forwardDirection.addEventListener("change", updateForwardFields);
+form.addEventListener("invalid", (event) => {
+  const options = element<HTMLDetailsElement>("connection-options");
+  if (event.target instanceof Node && options.contains(event.target)) options.open = true;
+}, { capture: true });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const fields = new FormData(form);
   const value = (key: string) => String(fields.get(key) ?? "").trim();
-  const endpoint = {
+  const number = (key: string) => value(key) ? Number(value(key)) : null;
+  const endpoint: Endpoint = {
     host: value("host"),
     username: value("username"),
-    port: value("port") ? Number(value("port")) : null,
+    port: number("port"),
+    options: {
+      identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
+      keepAlive: number("keepAlive"), socksPort: number("socksPort"),
+      compression: fields.has("compression"), forwardAgent: fields.has("forwardAgent"), forwardX11: fields.has("forwardX11"),
+      tcpForward: forwardDirection.value ? {
+        direction: forwardDirection.value === "remote" ? "remote" : "local", targetHost: value("forwardHost"),
+        listenPort: Number(value("listenPort")), targetPort: Number(value("targetPort")),
+      } : null,
+    },
   };
   if (dialogMode === "quick") {
     dialog.close();
-    openSession(endpoint, endpoint.host || "SSH session");
+    const kind = element<HTMLSelectElement>("protocol").value === "sftp" ? "sftp" : "ssh";
+    openSession(endpoint, endpoint.host || "SSH session", kind);
     return;
   }
 
@@ -211,6 +281,27 @@ const colors = {
   white: "#e8edf4",
 };
 
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+
+function terminalTheme() {
+  const theme = settings.theme === "system" ? (systemTheme.matches ? "dark" : "light") : settings.theme;
+  if (theme === "light") {
+    return {
+      background: "#f6f8fb", foreground: "#102033", cursor: "#0c6149", selectionBackground: "#c1d9ef",
+      black: "#163047", red: "#a42232", green: "#287044", yellow: "#775400", blue: "#245ea6",
+      magenta: "#754694", cyan: "#146376", white: "#eef1f5",
+    };
+  }
+  if (theme === "solarized") {
+    return {
+      background: "#002b36", foreground: "#93a1a1", cursor: "#eee8d5", selectionBackground: "#294f58",
+      black: "#073642", red: "#dc322f", green: "#859900", yellow: "#b58900", blue: "#268bd2",
+      magenta: "#d33682", cyan: "#2aa198", white: "#eee8d5",
+    };
+  }
+  return colors;
+}
+
 function terminalSize(session: Session) {
   return { cols: session.terminal.cols, rows: session.terminal.rows };
 }
@@ -220,44 +311,64 @@ function renderSessionStatus() {
   element("session-count").textContent = `${count} open ${count === 1 ? "session" : "sessions"}`;
   statusDot.dataset.state = active?.state ?? "ready";
   status.textContent = active
-    ? `${active.detail} · ${address(active.endpoint)}`
+    ? `${active.detail} · ${destination(active)}`
     : "Ready";
+  status.title = status.textContent;
   sessionAction.hidden = !active || active.state === "starting" || active.state === "stopping";
   sessionAction.textContent = active?.state === "ended" ? "Reconnect" : "Disconnect";
+  logToggle.disabled = active?.state !== "open" || active.logPending;
+  logToggle.textContent = active?.logging ? "Stop session log" : "Start session log";
+  logPathButton.hidden = !active?.logPath;
+  logPathButton.textContent = active?.logging ? "Recording · Log file" : "Log file";
+  element<HTMLButtonElement>("export-transcript").disabled = !active;
+  element<HTMLButtonElement>("terminal-find").disabled = !active;
+  element<HTMLButtonElement>("terminal-hex").disabled = !active;
+  element<HTMLButtonElement>("compose-terminal").disabled = active?.state !== "open";
 }
 
 function renderSessions() {
   element("tab-bar").hidden = sessions.length === 0;
   element("welcome").hidden = sessions.length > 0;
+  if (!sessions.length) findBar.hidden = true;
+  panes.dataset.layout = layout;
   tabs.replaceChildren();
   for (const session of sessions) {
     const selected = session === active;
-    session.pane.hidden = !selected;
+    session.pane.hidden = layout === "tabs" && !selected;
+    session.pane.classList.toggle("selected", selected);
     const tab = make("div", `tab${selected ? " selected" : ""}`);
     const select = make("button", "tab-select");
     select.type = "button";
-    select.title = address(session.endpoint);
+    select.title = `${sessionKinds[session.kind]} · ${destination(session)}`;
     select.setAttribute("aria-pressed", String(selected));
     const marker = make("span", "tab-marker");
     marker.dataset.state = session.state;
-    select.append(marker, make("span", "tab-name", session.name));
-    select.addEventListener("click", () => {
-      active = session;
-      renderSessions();
-      fitActive(true);
-    });
+    select.append(marker, make("span", "tab-name", session.kind === "sftp" ? `SFTP · ${session.name}` : session.name));
+    select.addEventListener("click", () => selectSession(session));
     const close = iconButton("icon-button tab-close", "close", `Close ${session.name}`);
     close.addEventListener("click", () => void removeSession(session));
     tab.append(select, close);
     tabs.append(tab);
   }
   renderSessionStatus();
+  if (manager.open) renderSessionManager();
 }
 
-function fitActive(focus = false) {
-  if (!active || active.pane.hidden) return;
-  active.fit.fit();
-  if (focus) active.terminal.focus();
+function selectSession(session: Session, focus = true) {
+  if (active !== session) {
+    active?.find.clearDecorations();
+    active = session;
+    renderSessions();
+    if (!findBar.hidden) findInTerminal();
+  }
+  fitTerminals(focus);
+}
+
+function fitTerminals(focus = false) {
+  for (const session of sessions) {
+    if (!session.pane.hidden) session.fit.fit();
+  }
+  if (focus) active?.terminal.focus();
 }
 
 function queueInput(session: Session, bytes: Uint8Array) {
@@ -275,31 +386,50 @@ function queueInput(session: Session, bytes: Uint8Array) {
   });
 }
 
-function openSession(endpoint: Endpoint, name: string) {
+function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null) {
   const terminal = new Terminal({
-    theme: colors,
+    theme: terminalTheme(),
     fontFamily: '"Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    fontSize: 14,
+    fontSize: settings.fontSize,
     lineHeight: 1.24,
     cursorBlink: true,
     cursorStyle: "bar",
-    scrollback: 5000,
+    scrollback: settings.scrollback,
+    allowProposedApi: true, // xterm's search addon uses terminal decorations.
   });
   const fit = new FitAddon();
+  const find = new SearchAddon();
   terminal.loadAddon(fit);
+  terminal.loadAddon(find);
   // Keep URLs received from SSH hosts as terminal text.
   terminal.parser.registerOscHandler(8, () => true);
   const pane = make("div", "terminal-pane");
+  const paneLabel = make("button", "tile-label", kind === "sftp" ? `SFTP · ${name}` : name);
+  paneLabel.type = "button";
+  const surface = make("div", "terminal-content");
+  pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
-    endpoint, name, pane, terminal, fit, state: "starting", detail: "Starting SSH",
-    id: null, removed: false, inputQueue: Promise.resolve(),
+    endpoint, name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
+    id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
+    received: new Uint8Array(), receivedTotal: 0,
   };
+  paneLabel.addEventListener("click", () => selectSession(session));
+  surface.addEventListener("pointerdown", () => {
+    if (session !== active) selectSession(session, false);
+  });
+  find.onDidChangeResults(({ resultIndex, resultCount }) => {
+    if (active === session && !findBar.hidden) {
+      findResult.textContent = resultIndex < 0 ? `${resultCount} matches` : `${resultIndex + 1} of ${resultCount}`;
+    }
+  });
   sessions.push(session);
+  active?.find.clearDecorations();
   active = session;
   renderSessions();
-  terminal.open(pane);
-  fitActive(true);
+  terminal.open(surface);
+  fitTerminals(true);
+  if (!findBar.hidden) findInTerminal();
   terminal.onData((text) => queueInput(session, new TextEncoder().encode(text)));
   terminal.onBinary((text) => queueInput(session, Uint8Array.from(text, (byte) => byte.charCodeAt(0))));
   terminal.onResize((size) => {
@@ -313,14 +443,20 @@ function openSession(endpoint: Endpoint, name: string) {
     }
   });
 
-  void desktop.startSession(endpoint, terminalSize(session), (event) => {
+  void desktop.startSession(endpoint, kind, serial, terminalSize(session), (event) => {
     if (session.removed) return;
     if (event.type === "output") {
-      terminal.write(Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0)));
+      const bytes = Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0));
+      recordBytes(session, bytes);
+      terminal.write(bytes);
+    } else if (event.type === "logError") {
+      session.logging = false;
+      session.detail = event.message;
+      if (active === session) renderSessionStatus();
     } else {
       endSession(session, session.state === "stopping"
         ? "Disconnected"
-        : `SSH session ended (${event.status})`);
+        : `Session ended (${event.status})`);
     }
   }).then((id) => {
     if (session.removed) {
@@ -330,7 +466,7 @@ function openSession(endpoint: Endpoint, name: string) {
     if (session.state === "ended") return;
     session.id = id;
     session.state = "open";
-    session.detail = "SSH session open";
+    session.detail = kind === "local" ? "Local shell open" : `${sessionKinds[kind]} session open`;
     renderSessions();
     void desktop.resizeSession(id, terminalSize(session)).catch((error: unknown) => {
       if (session.state === "open" && !session.removed) {
@@ -347,6 +483,7 @@ function endSession(session: Session, detail: string) {
   if (session.state === "ended") return;
   session.state = "ended";
   session.id = null;
+  session.logging = false;
   session.detail = detail;
   session.terminal.writeln(`\r\n[Switchyard] ${detail}`);
   renderSessions();
@@ -370,14 +507,17 @@ async function disconnect(session: Session) {
 }
 
 async function removeSession(session: Session) {
+  if (session.removed) return;
   session.removed = true;
+  selectedSessions.delete(session);
   const index = sessions.indexOf(session);
   sessions.splice(index, 1);
   if (active === session) active = sessions[Math.min(index, sessions.length - 1)] ?? null;
   session.terminal.dispose();
   session.pane.remove();
   renderSessions();
-  fitActive(true);
+  fitTerminals(!manager.open);
+  if (active && !findBar.hidden) findInTerminal();
   if (session.id) {
     try {
       await desktop.closeSession(session.id);
@@ -387,12 +527,426 @@ async function removeSession(session: Session) {
   }
 }
 
+function changeLayout(next: Layout) {
+  layout = next;
+  layoutPicker.value = next;
+  renderSessions();
+  fitTerminals();
+}
+layoutPicker.addEventListener("change", () => changeLayout(layoutPicker.value as Layout));
+
+const searchColors = {
+  matchBackground: "#658756", matchOverviewRuler: "#598c60",
+  activeMatchBackground: "#e5bb66", activeMatchColorOverviewRuler: "#e5bb66",
+};
+
+function findInTerminal(previous = false, incremental = false) {
+  if (!active) return;
+  if (!findTerm.value) {
+    active.find.clearDecorations();
+    findResult.textContent = "";
+    return;
+  }
+  const options = { caseSensitive: findCase.checked, incremental, decorations: searchColors };
+  const matched = previous
+    ? active.find.findPrevious(findTerm.value, options)
+    : active.find.findNext(findTerm.value, options);
+  if (!matched) findResult.textContent = "No matches";
+}
+
+function showFind() {
+  if (!active) return;
+  findBar.hidden = false;
+  const selection = active.terminal.getSelection();
+  if (selection && !/[\r\n]/.test(selection)) findTerm.value = selection.slice(0, 200);
+  findInTerminal(false, true);
+  findTerm.focus();
+  findTerm.select();
+}
+
+element("terminal-find").addEventListener("click", showFind);
+findTerm.addEventListener("input", () => findInTerminal(false, true));
+findCase.addEventListener("change", () => findInTerminal());
+element("find-previous").addEventListener("click", () => findInTerminal(true));
+findBar.addEventListener("submit", (event) => {
+  event.preventDefault();
+  findInTerminal();
+});
+
+function closeFind() {
+  findBar.hidden = true;
+  active?.find.clearDecorations();
+  fitTerminals(true);
+}
+element("find-close").addEventListener("click", closeFind);
+
+const pasteDialog = element<HTMLDialogElement>("paste-dialog");
+const pasteText = element<HTMLTextAreaElement>("paste-text");
+let pasteSession: Session | null = null;
+function reviewInput(session: Session, text = "", paste = false) {
+  pasteSession = session;
+  pasteText.value = text;
+  element("paste-title").textContent = paste ? "Review multiline paste" : "Compose terminal input";
+  element("paste-confirm").textContent = paste ? "Paste" : "Send";
+  element("paste-target").textContent = `Target: ${session.name}`;
+  pasteDialog.showModal();
+  pasteText.focus();
+}
+element("compose-terminal").addEventListener("click", () => {
+  if (active?.state === "open") reviewInput(active);
+});
+panes.addEventListener("paste", (event) => {
+  const text = event.clipboardData?.getData("text") ?? "";
+  const session = sessions.find((entry) => event.target instanceof Node && entry.pane.contains(event.target));
+  if (!session || session.state !== "open" || !/[\r\n]/.test(text)) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  reviewInput(session, text, true);
+}, { capture: true });
+element("paste-confirm").addEventListener("click", () => {
+  const session = pasteSession;
+  const text = pasteText.value;
+  pasteDialog.close();
+  if (session?.state === "open" && !session.removed) {
+    session.terminal.paste(text);
+    session.terminal.focus();
+  }
+});
+pasteDialog.addEventListener("close", () => {
+  pasteText.value = "";
+  pasteSession = null;
+});
+
+const sessionList = element("session-list");
+const sessionFilter = element<HTMLInputElement>("session-filter");
+const snapshotName = element<HTMLInputElement>("snapshot-name");
+const snapshotList = element<HTMLSelectElement>("workspaces");
+const workspaceError = element("workspace-error");
+
+function updateBatchButtons() {
+  element<HTMLButtonElement>("disconnect-selected").disabled = ![...selectedSessions].some((session) => session.state === "open");
+  element<HTMLButtonElement>("close-selected").disabled = selectedSessions.size === 0;
+}
+
+function renderSessionManager() {
+  sessionList.replaceChildren();
+  const needle = sessionFilter.value.trim().toLocaleLowerCase();
+  const visible = sessions.filter((session) =>
+    [session.name, destination(session), session.detail].some((field) => field.toLocaleLowerCase().includes(needle)),
+  );
+  for (const session of visible) {
+    const row = make("div", "managed-session");
+    const check = make("input", "");
+    check.type = "checkbox";
+    check.checked = selectedSessions.has(session);
+    check.setAttribute("aria-label", `Select ${session.name}`);
+    check.addEventListener("change", () => {
+      if (check.checked) selectedSessions.add(session);
+      else selectedSessions.delete(session);
+      updateBatchButtons();
+    });
+    const label = make("button", "managed-label");
+    label.type = "button";
+    label.append(make("strong", "", `${session.name} · ${sessionKinds[session.kind]}`),
+      make("span", "", `${session === active ? "Active · " : ""}${session.detail} · ${destination(session)}`));
+    label.addEventListener("click", () => {
+      manager.close();
+      selectSession(session);
+    });
+    row.append(check, label);
+    sessionList.append(row);
+  }
+  if (!visible.length) sessionList.append(make("p", "library-message", needle ? "No matching sessions." : "No sessions."));
+  updateBatchButtons();
+  element<HTMLButtonElement>("save-workspace").disabled = sessions.length === 0;
+}
+
+function renderSnapshots() {
+  const current = snapshotList.value;
+  snapshotList.replaceChildren();
+  for (const snapshot of snapshots) snapshotList.add(new Option(snapshot.name, snapshot.name));
+  if (snapshots.some((snapshot) => snapshot.name === current)) snapshotList.value = current;
+  snapshotList.disabled = snapshots.length === 0;
+  element<HTMLButtonElement>("restore-workspace").disabled = !snapshots.length;
+  element<HTMLButtonElement>("delete-workspace").disabled = !snapshots.length;
+}
+
+function setWorkspaceError(message: string) {
+  workspaceError.textContent = message;
+  workspaceError.hidden = !message;
+}
+
+element("manage-sessions").addEventListener("click", () => {
+  selectedSessions.clear();
+  sessionFilter.value = "";
+  setWorkspaceError("");
+  renderSessionManager();
+  renderSnapshots();
+  manager.showModal();
+  sessionFilter.focus();
+});
+sessionFilter.addEventListener("input", renderSessionManager);
+element("disconnect-selected").addEventListener("click", () => {
+  const targets = [...selectedSessions].filter((session) => session.state === "open");
+  selectedSessions.clear();
+  for (const session of targets) void disconnect(session);
+});
+element("close-selected").addEventListener("click", () => {
+  for (const session of [...selectedSessions]) void removeSession(session);
+});
+element("save-workspace").addEventListener("click", () => {
+  const name = snapshotName.value.trim();
+  if (!name || snapshots.some((snapshot) => snapshot.name === name)) {
+    setWorkspaceError(name ? "A layout with that name already exists." : "Enter a name for this layout.");
+    snapshotName.focus();
+    return;
+  }
+  if (sessions.length > 16) {
+    setWorkspaceError("A snapshot can store up to 16 sessions.");
+    return;
+  }
+  snapshots = [...snapshots, { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial }) => ({ endpoint, kind, name, serial })) }];
+  localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
+  snapshotName.value = "";
+  setWorkspaceError("");
+  renderSnapshots();
+  snapshotList.value = name;
+});
+element("delete-workspace").addEventListener("click", () => {
+  snapshots = snapshots.filter((snapshot) => snapshot.name !== snapshotList.value);
+  localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
+  setWorkspaceError("");
+  renderSnapshots();
+});
+element("restore-workspace").addEventListener("click", () => {
+  const snapshot = snapshots.find((entry) => entry.name === snapshotList.value);
+  if (!snapshot) return;
+  const used = sessions.filter((session) => session.state !== "ended").length;
+  if (snapshot.sessions.length + used > 16) {
+    setWorkspaceError("Close some sessions to make room for this layout.");
+    return;
+  }
+  manager.close();
+  changeLayout(snapshot.layout);
+  for (const { endpoint, kind, name, serial } of snapshot.sessions) openSession(endpoint, name, kind, serial ?? null);
+});
+
+function message(text: string) {
+  status.textContent = text;
+  status.title = text;
+}
+
+logToggle.addEventListener("click", async () => {
+  const session = active;
+  if (!session?.id || session.logPending) return;
+  session.logPending = true;
+  renderSessionStatus();
+  try {
+    const path = await desktop.setLogging(session.id, !session.logging);
+    if (session.state !== "open" || session.removed) return;
+    session.logging = Boolean(path);
+    if (path) session.logPath = path;
+  } catch (error) {
+    session.detail = errorMessage(error);
+  } finally {
+    session.logPending = false;
+    renderSessionStatus();
+  }
+});
+logPathButton.addEventListener("click", () => {
+  if (!active?.logPath) return;
+  element<HTMLInputElement>("log-path").value = active.logPath;
+  element<HTMLDialogElement>("log-dialog").showModal();
+});
+
+function getTranscript(terminal: Terminal) {
+  const selected = terminal.getSelection();
+  if (selected) return selected;
+  const buffer = terminal.buffer.active;
+  const lines: string[] = [];
+  for (let index = 0; index < buffer.length; index += 1) {
+    const line = buffer.getLine(index);
+    if (!line) continue;
+    const text = line.translateToString(!buffer.getLine(index + 1)?.isWrapped);
+    if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+  }
+  return lines.join("\n").trimEnd();
+}
+
+async function saveText(kind: Parameters<typeof desktop.saveText>[0], text: string) {
+  try {
+    if (await desktop.saveText(kind, text)) message("File saved.");
+  } catch (error) {
+    message(errorMessage(error));
+  }
+}
+element("export-transcript").addEventListener("click", () => {
+  if (active) void saveText("transcript", getTranscript(active.terminal));
+});
+element("export-devices").addEventListener("click", () => {
+  void saveText("profiles", JSON.stringify({
+    version: 1,
+    devices: profiles.map(({ id: _, ...fields }) => fields),
+  }, null, 2));
+});
+
+const importFile = element<HTMLInputElement>("import-file");
+element("import-devices").addEventListener("click", () => importFile.click());
+importFile.addEventListener("change", async () => {
+  const file = importFile.files?.[0];
+  importFile.value = "";
+  if (!file) return;
+  try {
+    if (file.size > 8 * 1024 * 1024) throw new Error("Choose a device backup under 8 MB.");
+    const entries = parseDevices(await file.text(), file.name);
+    const before = profiles.length;
+    profiles = await desktop.importProfiles(entries);
+    libraryError = "";
+    renderDevices();
+    const added = profiles.length - before;
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}.`);
+  } catch (error) {
+    message(`Import failed. ${errorMessage(error)}`);
+  }
+});
+
+const settingsDialog = element<HTMLDialogElement>("settings-dialog");
+const selectedTheme = element<HTMLSelectElement>("terminal-theme");
+const fontSize = element<HTMLInputElement>("terminal-font-size");
+const scrollback = element<HTMLInputElement>("terminal-scrollback");
+element("terminal-settings").addEventListener("click", () => {
+  selectedTheme.value = settings.theme;
+  fontSize.value = String(settings.fontSize);
+  scrollback.value = String(settings.scrollback);
+  settingsDialog.showModal();
+});
+
+function updateTerminalSettings() {
+  for (const { terminal } of sessions) {
+    terminal.options.theme = terminalTheme();
+    terminal.options.fontSize = settings.fontSize;
+    terminal.options.scrollback = settings.scrollback;
+  }
+  fitTerminals();
+}
+systemTheme.addEventListener("change", () => {
+  if (settings.theme === "system") updateTerminalSettings();
+});
+element("terminal-settings-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  settings = { theme: selectedTheme.value as TerminalSettings["theme"], fontSize: fontSize.valueAsNumber, scrollback: scrollback.valueAsNumber };
+  localStorage.setItem(keys.settings, JSON.stringify(settings));
+  settingsDialog.close();
+  updateTerminalSettings();
+});
+
+const notesText = element<HTMLTextAreaElement>("notes-text");
+element("open-notes").addEventListener("click", () => {
+  notesText.value = readStored(keys.notes, "");
+  element<HTMLDialogElement>("notes-dialog").showModal();
+});
+notesText.addEventListener("input", () => localStorage.setItem(keys.notes, JSON.stringify(notesText.value)));
+element("export-notes").addEventListener("click", () => void saveText("notes", notesText.value));
+element("local-shell").addEventListener("click", () => openSession(null, "Local shell", "local"));
+
+const serialDialog = element<HTMLDialogElement>("serial-dialog");
+const serialForm = element<HTMLFormElement>("serial-form");
+element("serial-console").addEventListener("click", () => {
+  const list = element("serial-ports");
+  const serialError = element("serial-error");
+  list.replaceChildren();
+  serialError.hidden = true;
+  serialDialog.showModal();
+  element("serial-port").focus();
+  void desktop.listSerialPorts().then((ports) => {
+    list.replaceChildren(...ports.map((port) => new Option(port, port)));
+  }).catch((error: unknown) => {
+    serialError.textContent = errorMessage(error);
+    serialError.hidden = false;
+  });
+});
+serialForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const fields = new FormData(serialForm);
+  const get = (key: string) => String(fields.get(key) ?? "").trim();
+  const port = get("port");
+  if (!port) return;
+  serialDialog.close();
+  openSession(null, port, "serial", {
+    port, baud: Number(get("baud")), dataBits: Number(get("dataBits")), stopBits: Number(get("stopBits")),
+    parity: get("parity"), flow: get("flow"),
+  });
+});
+
+const hexDialog = element<HTMLDialogElement>("hex-dialog");
+let hexSession: Session | null = null;
+let hexFrame = 0;
+function renderHex() {
+  if (!hexSession) return;
+  const { received, receivedTotal, name } = hexSession;
+  const rows: string[] = [];
+  const hex = (value: number) => value.toString(16).padStart(2, "0");
+  for (let index = 0; index < received.length; index += 16) {
+    const row = received.subarray(index, index + 16);
+    const offset = (receivedTotal - received.length + index).toString(16).padStart(8, "0");
+    const bytes = Array.from(row, hex).join(" ").padEnd(47);
+    const ascii = Array.from(row, (value) => value >= 32 && value <= 126 ? String.fromCharCode(value) : ".").join("");
+    rows.push(`${offset}  ${bytes}  ${ascii}`);
+  }
+  element("hex-summary").textContent = `${name} · showing ${received.length} of ${receivedTotal} bytes`;
+  element("hex-output").textContent = rows.join("\n");
+}
+function recordBytes(session: Session, bytes: Uint8Array) {
+  const limit = 4096;
+  const tail = bytes.subarray(Math.max(0, bytes.length - limit));
+  const history = session.received.subarray(Math.max(0, session.received.length - (limit - tail.length)));
+  session.received = new Uint8Array(history.length + tail.length);
+  session.received.set(history);
+  session.received.set(tail, history.length);
+  session.receivedTotal += bytes.length;
+  if (hexSession === session && !hexFrame) {
+    hexFrame = requestAnimationFrame(() => {
+      hexFrame = 0;
+      renderHex();
+    });
+  }
+}
+element("terminal-hex").addEventListener("click", () => {
+  if (!active) return;
+  hexSession = active;
+  renderHex();
+  hexDialog.showModal();
+});
+hexDialog.addEventListener("close", () => { hexSession = null; });
+
+toolsMenu.addEventListener("click", (event) => {
+  if (event.target instanceof HTMLButtonElement) toolsMenu.open = false;
+});
+document.addEventListener("click", (event) => {
+  if (event.target instanceof Node && !toolsMenu.contains(event.target)) toolsMenu.open = false;
+});
+for (const button of document.querySelectorAll<HTMLButtonElement>("[data-dismiss]")) {
+  button.addEventListener("click", () => element<HTMLDialogElement>(button.dataset.dismiss!).close());
+}
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && toolsMenu.open) toolsMenu.open = false;
+  if (((event.ctrlKey && event.shiftKey) || event.metaKey) && event.key.toLowerCase() === "f" && active
+    && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    showFind();
+  }
+}, { capture: true });
+findBar.addEventListener("keydown", (event) => {
+  if (event.key === "Escape") closeFind();
+});
+
 sessionAction.addEventListener("click", () => {
   if (!active) return;
   if (active.state === "ended") {
-    const { endpoint, name } = active;
+    const { endpoint, name, kind, serial } = active;
     void removeSession(active);
-    openSession(endpoint, name);
+    openSession(endpoint, name, kind, serial ?? null);
   } else {
     void disconnect(active);
   }
@@ -416,7 +970,7 @@ search.addEventListener("input", renderDevices);
 let fitFrame = 0;
 new ResizeObserver(() => {
   cancelAnimationFrame(fitFrame);
-  fitFrame = requestAnimationFrame(() => fitActive());
+  fitFrame = requestAnimationFrame(() => fitTerminals());
 }).observe(panes);
 
 renderSessions();

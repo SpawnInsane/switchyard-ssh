@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::ssh::Endpoint;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileFields {
     name: String,
@@ -122,6 +122,40 @@ pub fn delete_profile(store: tauri::State<'_, Profiles>, id: Uuid) -> Result<Vec
     let mut profiles = store.read()?;
     profiles.retain(|profile| profile.id != id);
     store.write(&profiles)?;
+    Ok(profiles)
+}
+
+#[tauri::command]
+pub fn import_profiles(
+    store: tauri::State<'_, Profiles>,
+    entries: Vec<ProfileFields>,
+) -> Result<Vec<Profile>, String> {
+    if entries.len() > 5000 {
+        return Err("Import up to 5,000 devices at a time.".into());
+    }
+    let entries = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            entry
+                .validated()
+                .map_err(|err| format!("Device {}: {err}", index + 1))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
+    let mut profiles = store.read()?;
+    let count = profiles.len();
+    for fields in entries {
+        if !profiles.iter().any(|entry| entry.fields == fields) {
+            profiles.push(Profile {
+                id: Uuid::new_v4(),
+                fields,
+            });
+        }
+    }
+    if profiles.len() != count {
+        store.write(&profiles)?;
+    }
     Ok(profiles)
 }
 
