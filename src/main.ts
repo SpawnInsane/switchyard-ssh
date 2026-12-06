@@ -397,9 +397,7 @@ sessionAction.addEventListener("click", () => {
     void disconnect(active);
   }
 });
-for (const id of ["quick-connect", "header-connect", "tab-connect", "welcome-connect"]) {
-  element(id).addEventListener("click", () => showDialog("quick"));
-}
+element("quick-connect").addEventListener("click", () => showDialog("quick"));
 for (const id of ["add-device", "welcome-add"]) {
   element(id).addEventListener("click", () => showDialog("device"));
 }

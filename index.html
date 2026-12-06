@@ -37,21 +37,16 @@
       <main class="workspace">
         <header class="workspace-header">
           <h1><span data-icon="panels"></span>Workspace</h1>
-          <button type="button" class="button primary" id="header-connect"><span data-icon="plus"></span>New connection</button>
         </header>
         <div class="tab-bar" id="tab-bar" hidden>
           <div class="tabs" id="tabs" aria-label="Open SSH sessions"></div>
-          <button type="button" class="icon-button" id="tab-connect" title="New connection" aria-label="New connection" data-icon="plus"></button>
         </div>
         <section class="terminal-surface" aria-label="SSH terminal">
           <div class="welcome" id="welcome">
             <div class="welcome-icon" data-icon="terminal"></div>
             <h2>Open an SSH session</h2>
             <p>Connect to a saved device or enter an address for a one-time session.</p>
-            <div class="welcome-actions">
-              <button type="button" class="button primary" id="welcome-connect"><span data-icon="bolt"></span>Quick connect</button>
-              <button type="button" class="button secondary" id="welcome-add"><span data-icon="plus"></span>Add device</button>
-            </div>
+            <button type="button" class="button secondary" id="welcome-add"><span data-icon="plus"></span>Add device</button>
           </div>
           <div class="session-panes" id="panes"></div>
         </section>
