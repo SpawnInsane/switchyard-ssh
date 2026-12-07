@@ -178,7 +178,7 @@ impl Endpoint {
         if using_vault {
             command.args([
                 "-o",
-                "StrictHostKeyChecking=yes",
+                "StrictHostKeyChecking=ask",
                 "-o",
                 "PasswordAuthentication=yes",
                 "-o",
@@ -516,11 +516,25 @@ pub async fn start_session(
                         );
                     }
                     let mut command = endpoint.command_with_vault(kind, true);
+                    let dialog_app = app.clone();
+                    let host = endpoint.host.clone();
                     let broker = crate::askpass::attach(
                         &mut command,
                         &endpoint.username,
                         &endpoint.host,
                         password,
+                        move |prompt, timeout| {
+                            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+                            let (respond, response) = std::sync::mpsc::channel();
+                            dialog_app.dialog()
+                                .message(format!("Verify the fingerprint against a trusted source before accepting.\n\n{}", prompt.trim_end()))
+                                .title(format!("Verify SSH host key for {host}"))
+                                .kind(MessageDialogKind::Warning)
+                                .buttons(MessageDialogButtons::OkCancelCustom("Trust host key".into(), "Cancel".into()))
+                                .show(move |accepted| { let _ = respond.send(accepted); });
+                            response.recv_timeout(timeout).unwrap_or(false)
+                        },
                     )?;
                     (command, Some(broker))
                 } else {

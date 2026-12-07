@@ -548,7 +548,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     }
   });
 
-  if (session.usingVault) terminal.writeln("[Switchyard] Using a saved password. The device's host key must already be trusted.");
+  if (session.usingVault) terminal.writeln("[Switchyard] Using a saved password. Verify the host key if prompted.");
   void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, terminalSize(session), (event) => {
     if (session.removed) return;
     if (event.type === "output") {
