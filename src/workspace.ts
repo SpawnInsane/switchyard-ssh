@@ -15,6 +15,7 @@ export interface SessionDescriptor {
   endpoint: Endpoint | null;
   kind: SessionKind;
   serial?: SerialOptions | null;
+  useVault?: boolean;
 }
 
 export interface Snapshot {

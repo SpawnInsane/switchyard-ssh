@@ -58,6 +58,7 @@
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="command-library">Command library</button>
+                <button type="button" id="credential-vault">Credential vault</button>
                 <button type="button" id="session-logging">Start session log</button>
                 <button type="button" id="export-transcript">Save transcript</button>
                 <button type="button" id="import-devices">Import devices</button>
@@ -92,6 +93,7 @@
           <div class="status-summary"><span class="status-dot" id="status-dot"></span><span id="status" role="status">Ready</span></div>
           <button class="button small secondary" id="show-log-path" type="button" hidden>Log file</button>
           <button class="button small secondary" id="session-action" type="button" hidden></button>
+          <button class="button small secondary" id="manual-connect" type="button" hidden>Connect manually</button>
           <span id="session-count"></span>
         </footer>
       </main>
@@ -111,6 +113,9 @@
             <label>Port <span class="optional">Optional</span><input type="number" name="port" min="1" max="65535" placeholder="SSH default"></label>
           </div>
           <label id="field-group">Folder <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab / Switches"></label>
+          <label id="field-credential" hidden>Saved login
+            <select name="credentialId" id="device-credential"><option value="">Use OpenSSH authentication</option></select>
+          </label>
           <label id="field-protocol">Protocol
             <select id="protocol"><option value="ssh">SSH terminal</option><option value="sftp">SFTP</option></select>
           </label>
@@ -175,6 +180,43 @@
           </div>
         </footer>
       </form>
+    </dialog>
+    <dialog id="vault-dialog" aria-labelledby="vault-title">
+      <header class="dialog-header"><h2 id="vault-title">Credential vault</h2>
+        <button type="button" class="icon-button" data-dismiss="vault-dialog" aria-label="Close credential vault" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <div class="inline-controls"><input id="vault-search" type="search" aria-label="Filter saved logins" placeholder="Find a saved login">
+          <button type="button" id="new-credential" class="button secondary">New login</button>
+        </div>
+        <div id="vault-entries"></div>
+        <p id="vault-status" role="status"></p>
+      </div>
+    </dialog>
+    <dialog id="credential-editor" aria-labelledby="credential-editor-title">
+      <form id="credential-form">
+        <header class="dialog-header"><h2 id="credential-editor-title">New login</h2></header>
+        <div class="dialog-fields">
+          <label>Name<input name="name" id="credential-name" maxlength="80" autocomplete="off" required></label>
+          <label>SSH username<input name="username" maxlength="128" placeholder="Use the device username" autocomplete="off" spellcheck="false"></label>
+          <label>Password<input name="password" id="credential-password" type="password" maxlength="1023" autocomplete="new-password"></label>
+          <p id="credential-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="cancel-credential">Cancel</button>
+          <button type="submit" class="button primary" id="save-credential">Save login</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="remove-credential" aria-labelledby="remove-credential-title">
+      <header class="dialog-header"><h2 id="remove-credential-title">Remove saved login?</h2></header>
+      <div class="dialog-fields"><p id="remove-credential-name"></p><p>Devices using this login will need another one or a manual connection.</p>
+        <p id="remove-credential-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-remove-credential">Cancel</button>
+        <button type="button" class="button danger" id="confirm-remove-credential">Remove</button>
+      </div></footer>
     </dialog>
     <input id="import-file" type="file" accept=".json,.csv,.tsv,text/csv,text/tab-separated-values,application/json" hidden>
     <dialog id="session-manager" aria-labelledby="session-manager-title">

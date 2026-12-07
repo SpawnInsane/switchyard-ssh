@@ -8,6 +8,27 @@ export interface Endpoint {
   port: number | null;
   options?: SshOptions;
   terminal?: DeviceTerminalPreferences;
+  credentialId?: string | null;
+}
+
+export interface Credential {
+  id: string;
+  name: string;
+  username: string;
+}
+
+export function listCredentials(): Promise<Credential[]> {
+  return isTauri() ? invoke("list_credentials") : Promise.resolve([]);
+}
+
+export function saveCredential(id: string | null, fields: {
+  name: string; username: string; password: string | null;
+}): Promise<Credential[]> {
+  return invoke("save_credential", { id, fields });
+}
+
+export function deleteCredential(id: string): Promise<Credential[]> {
+  return invoke("delete_credential", { id });
 }
 
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
@@ -115,17 +136,20 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
   localStorage.setItem(previewKey, JSON.stringify(next));
   return next;
 }
+
 export async function startSession(
   endpoint: Endpoint | null,
   kind: SessionKind,
   serial: SerialOptions | null,
+  useVault: boolean,
+  profileId: string | null,
   size: TerminalSize,
   onEvent: (event: SessionEvent) => void,
 ): Promise<string> {
   if (!isTauri()) throw new Error("Open the desktop app to start a terminal session.");
   const output = new Channel<SessionEvent>(onEvent);
   if (kind === "serial") return invoke("start_serial_session", { options: serial, output });
-  return invoke("start_session", { endpoint, kind, ...size, output });
+  return invoke("start_session", { endpoint, kind, useVault, profileId, ...size, output });
 }
 
 export function listSerialPorts(): Promise<string[]> {

@@ -94,6 +94,18 @@ impl Profiles {
         }
     }
 
+    pub fn saved_endpoint(&self, id: Uuid) -> Result<Endpoint, String> {
+        let _lock = self
+            .lock
+            .lock()
+            .map_err(|_| "Could not load the saved device.")?;
+        self.read()?
+            .into_iter()
+            .find(|profile| profile.id == id)
+            .map(|profile| profile.fields.endpoint)
+            .ok_or_else(|| "The saved device could not be found.".into())
+    }
+
     fn read(&self) -> Result<Vec<Profile>, String> {
         match fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -202,7 +214,9 @@ pub fn import_profiles(
     let entries = entries
         .into_iter()
         .enumerate()
-        .map(|(index, entry)| {
+        .map(|(index, mut entry)| {
+            // Vault references only apply to this installation.
+            entry.endpoint.credential_id = None;
             entry
                 .validated()
                 .map_err(|err| format!("Device {}: {err}", index + 1))
@@ -212,7 +226,11 @@ pub fn import_profiles(
     let mut profiles = store.read()?;
     let count = profiles.len();
     for fields in entries {
-        if !profiles.iter().any(|entry| entry.fields == fields) {
+        if !profiles.iter().any(|entry| {
+            let mut existing = entry.fields.clone();
+            existing.endpoint.credential_id = None;
+            existing == fields
+        }) {
             profiles.push(Profile {
                 id: Uuid::new_v4(),
                 fields,

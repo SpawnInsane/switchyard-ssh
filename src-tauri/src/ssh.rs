@@ -1,3 +1,4 @@
+use crate::{askpass::Askpass, vault::Vault};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,12 @@ pub struct Endpoint {
     options: SshOptions,
     #[serde(default)]
     terminal: TerminalPreferences,
+    #[serde(
+        default,
+        rename = "credentialId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) credential_id: Option<Uuid>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -143,13 +150,7 @@ impl Endpoint {
         }
 
         self.username = self.username.trim().to_owned();
-        if self.username.len() > 128
-            || !self
-                .username
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte))
-            || self.username.starts_with('-')
-        {
+        if !valid_username(&self.username) {
             return Err("Enter a valid SSH username.".into());
         }
         if self.port == Some(0) {
@@ -161,6 +162,10 @@ impl Endpoint {
     }
 
     fn command(&self, kind: SessionKind) -> CommandBuilder {
+        self.command_with_vault(kind, false)
+    }
+
+    fn command_with_vault(&self, kind: SessionKind, using_vault: bool) -> CommandBuilder {
         let (program, port_flag) = match kind {
             SessionKind::Ssh => (executable("ssh"), "-p"),
             SessionKind::Sftp => (executable("sftp"), "-P"),
@@ -170,7 +175,37 @@ impl Endpoint {
         if matches!(kind, SessionKind::Ssh) {
             command.arg("-tt");
         }
-        command.args(["-o", "StrictHostKeyChecking=ask", "-o", "ConnectTimeout=15"]);
+        if using_vault {
+            command.args([
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "PasswordAuthentication=yes",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
+                "PubkeyAuthentication=no",
+                "-o",
+                "PreferredAuthentications=password",
+                "-o",
+                "NumberOfPasswordPrompts=1",
+                "-o",
+                "BatchMode=no",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
+                "-o",
+                "PermitLocalCommand=no",
+                "-o",
+                "ProxyCommand=none",
+                "-o",
+                "ProxyJump=none",
+            ]);
+        } else {
+            command.args(["-o", "StrictHostKeyChecking=ask"]);
+        }
+        command.args(["-o", "ConnectTimeout=15"]);
         self.options.apply(&mut command, kind);
         if let Some(port) = self.port {
             command.args([port_flag, &port.to_string()]);
@@ -197,6 +232,14 @@ impl Endpoint {
         command.env("SSH_ASKPASS_REQUIRE", "never");
         command
     }
+}
+
+pub(crate) fn valid_username(username: &str) -> bool {
+    username.len() <= 128
+        && !username.starts_with('-')
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte))
 }
 
 fn normalize_host(host: &str) -> String {
@@ -359,6 +402,7 @@ struct Session {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     stop: SessionStop,
     log: SessionLog,
+    _askpass: Option<Askpass>,
 }
 
 enum SessionStop {
@@ -431,21 +475,72 @@ fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
 }
 
 #[tauri::command]
-pub fn start_session(
-    state: tauri::State<'_, Sessions>,
+pub async fn start_session(
+    app: tauri::AppHandle,
     endpoint: Option<Endpoint>,
     kind: SessionKind,
+    use_vault: bool,
+    profile_id: Option<Uuid>,
     cols: u16,
     rows: u16,
     output: Channel<SessionEvent>,
 ) -> Result<Uuid, String> {
-    let command = match kind {
-        SessionKind::Local => local_shell(),
-        _ => endpoint
-            .ok_or("Enter a remote destination.")?
-            .validated()?
-            .command(kind),
-    };
+    let size = terminal_size(cols, rows)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let (command, askpass) = match kind {
+            SessionKind::Local => (local_shell(), None),
+            _ => {
+                let mut endpoint = if use_vault {
+                    let profile =
+                        profile_id.ok_or("Select a saved device to use the credential vault.")?;
+                    app.state::<crate::profiles::Profiles>()
+                        .saved_endpoint(profile)?
+                } else {
+                    endpoint.ok_or("Enter a remote destination.")?
+                }
+                .validated()?;
+                if use_vault {
+                    let id = endpoint
+                        .credential_id
+                        .ok_or("This device no longer has a saved login.")?;
+                    if !endpoint.options.jump_host.is_empty() {
+                        return Err("Use a manual connection for a device with a jump host.".into());
+                    }
+                    let (username, password) = app.state::<Vault>().resolve(id)?;
+                    if !username.is_empty() {
+                        endpoint.username = username;
+                    }
+                    if endpoint.username.is_empty() {
+                        return Err(
+                            "Enter an SSH username in the device or the saved login.".into()
+                        );
+                    }
+                    let mut command = endpoint.command_with_vault(kind, true);
+                    let broker = crate::askpass::attach(
+                        &mut command,
+                        &endpoint.username,
+                        &endpoint.host,
+                        password,
+                    )?;
+                    (command, Some(broker))
+                } else {
+                    (endpoint.command(kind), None)
+                }
+            }
+        };
+        start_process(&app.state::<Sessions>(), command, askpass, size, output)
+    })
+    .await
+    .map_err(|_| "Could not start the terminal session.")?
+}
+
+fn start_process(
+    state: &Sessions,
+    command: CommandBuilder,
+    askpass: Option<Askpass>,
+    size: PtySize,
+    output: Channel<SessionEvent>,
+) -> Result<Uuid, String> {
     let program = command.get_argv()[0].to_string_lossy().into_owned();
     let mut sessions = state.0.lock().map_err(|err| err.to_string())?;
     if sessions.len() >= 16 {
@@ -453,7 +548,7 @@ pub fn start_session(
     }
 
     let pair = native_pty_system()
-        .openpty(terminal_size(cols, rows)?)
+        .openpty(size)
         .map_err(|err| format!("Could not open a terminal: {err}"))?;
     let mut reader = pair
         .master
@@ -474,11 +569,12 @@ pub fn start_session(
             writer: Arc::new(Mutex::new(writer)),
             stop: SessionStop::Process(child.clone_killer()),
             log: log.clone(),
+            _askpass: askpass,
         },
     );
     drop(sessions);
 
-    let state = state.inner().clone();
+    let state = state.clone();
     let reader_state = state.clone();
     let event_sink = output.clone();
     let worker = thread::Builder::new()
@@ -672,6 +768,7 @@ pub fn start_serial_session(
             writer: Arc::new(Mutex::new(Box::new(writer))),
             stop: SessionStop::Serial(cancelled.clone()),
             log: log.clone(),
+            _askpass: None,
         },
     );
     drop(sessions);
@@ -854,6 +951,7 @@ mod tests {
             username: "operator".into(),
             port: Some(2222),
             terminal: TerminalPreferences::default(),
+            credential_id: None,
             options: SshOptions {
                 identity_file: "/keys/my key".into(),
                 certificate_file: "/keys/my certificate.pub".into(),
@@ -910,6 +1008,7 @@ mod tests {
             port: Some(2222),
             options: SshOptions::default(),
             terminal: TerminalPreferences::default(),
+            credential_id: None,
         }
         .validated()
         .unwrap();
@@ -930,6 +1029,7 @@ mod tests {
             username: "".into(),
             options: SshOptions::default(),
             terminal: TerminalPreferences::default(),
+            credential_id: None,
             port: None,
         }
         .validated()
@@ -960,6 +1060,7 @@ mod tests {
                     username: "".into(),
                     options: SshOptions::default(),
                     terminal: TerminalPreferences::default(),
+                    credential_id: None,
                     port: None
                 }
                 .validated()
@@ -972,6 +1073,7 @@ mod tests {
                 username: "-f".into(),
                 options: SshOptions::default(),
                 terminal: TerminalPreferences::default(),
+                credential_id: None,
                 port: Some(22)
             }
             .validated()
@@ -983,6 +1085,7 @@ mod tests {
                 username: "".into(),
                 options: SshOptions::default(),
                 terminal: TerminalPreferences::default(),
+                credential_id: None,
                 port: Some(0)
             }
             .validated()

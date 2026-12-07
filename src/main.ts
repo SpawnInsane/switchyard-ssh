@@ -8,6 +8,7 @@ import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager, deviceFolders, matchesDevice, type DeviceFolder } from "./device-library";
 import { bindCommandLibrary } from "./command-library";
+import { bindCredentialVault } from "./credential-vault";
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 
@@ -29,6 +30,7 @@ const panes = element("panes");
 const status = element("status");
 const statusDot = element("status-dot");
 const sessionAction = element<HTMLButtonElement>("session-action");
+const manualConnect = element<HTMLButtonElement>("manual-connect");
 const layoutPicker = element<HTMLSelectElement>("layout");
 const toolsMenu = element<HTMLDetailsElement>("tools-menu");
 const manager = element<HTMLDialogElement>("session-manager");
@@ -70,6 +72,7 @@ interface Session extends SessionDescriptor {
   receivedTotal: number;
   inputHistory: string[];
   profileId: string | null;
+  usingVault: boolean;
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
@@ -80,6 +83,7 @@ let deviceRestoreReady = false;
 interface ReopenDevice {
   id: string;
   kind: "ssh" | "sftp";
+  useVault?: boolean;
 }
 
 function make<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, content?: string) {
@@ -116,6 +120,7 @@ function destination(session: SessionDescriptor) {
 }
 
 const sessionKinds: Record<SessionKind, string> = { ssh: "SSH", sftp: "SFTP", local: "Local shell", serial: "Serial" };
+const credentialVault = bindCredentialVault();
 
 function renderDevices() {
   devices.replaceChildren();
@@ -193,6 +198,7 @@ function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
   element("field-name").hidden = quick;
   element("field-group").hidden = quick;
   element("field-protocol").hidden = !quick;
+  element("field-credential").hidden = quick || !desktop.isDesktop();
   element<HTMLSelectElement>("protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
   element<HTMLDetailsElement>("device-terminal-options").open = false;
@@ -224,6 +230,7 @@ function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
       (form.elements.namedItem("targetPort") as HTMLInputElement).value = String(forward.targetPort);
     }
   }
+  if (!quick) credentialVault.showForDevice(profile?.credentialId ?? null);
   updateForwardFields();
   dialog.showModal();
   element<HTMLInputElement>(quick ? "host" : "name").focus();
@@ -260,6 +267,7 @@ form.addEventListener("submit", async (event) => {
     username: value("username"),
     port: number("port"),
     terminal,
+    credentialId: dialogMode === "device" ? value("credentialId") || null : null,
     options: {
       identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
       keepAlive: number("keepAlive"), socksPort: number("socksPort"),
@@ -377,6 +385,7 @@ function renderSessionStatus() {
   status.title = status.textContent;
   sessionAction.hidden = !active || active.state === "starting" || active.state === "stopping";
   sessionAction.textContent = active?.state === "ended" ? "Reconnect" : "Disconnect";
+  manualConnect.hidden = !active?.usingVault || active.state !== "ended";
   logToggle.disabled = active?.state !== "open" || active.logPending;
   logToggle.textContent = active?.logging ? "Stop session log" : "Start session log";
   logPathButton.hidden = !active?.logPath;
@@ -422,7 +431,7 @@ function rememberOpenDevices() {
   for (const session of sessions) {
     const { profileId, kind, state } = session;
     if (profileId && (kind === "ssh" || kind === "sftp") && (state === "starting" || state === "open")) {
-      entries.push({ id: profileId, kind });
+      entries.push({ id: profileId, kind, useVault: session.usingVault });
     }
   }
   try {
@@ -439,7 +448,9 @@ function restoreOpenDevices() {
     const saved = new Map(profiles.map((profile) => [profile.id, profile]));
     for (const entry of entries.slice(0, 16)) {
       const profile = saved.get(entry?.id);
-      if (profile && (entry.kind === "ssh" || entry.kind === "sftp")) openSession(profile, profile.name, entry.kind);
+      if (profile && (entry.kind === "ssh" || entry.kind === "sftp")) {
+        openSession(profile, profile.name, entry.kind, null, entry.useVault ?? true);
+      }
     }
   }
   deviceRestoreReady = desktop.isDesktop();
@@ -490,7 +501,7 @@ function queueInput(session: Session, bytes: Uint8Array) {
   });
 }
 
-function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null) {
+function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
   const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
     ...terminalOptions(endpoint),
@@ -520,6 +531,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
+    usingVault: useVault && Boolean(endpoint?.credentialId),
   };
   paneLabel.addEventListener("click", () => selectSession(session));
   surface.addEventListener("pointerdown", () => {
@@ -550,7 +562,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     }
   });
 
-  void desktop.startSession(endpoint, kind, serial, terminalSize(session), (event) => {
+  if (session.usingVault) terminal.writeln("[Switchyard] Using a saved password. The device's host key must already be trusted.");
+  void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, terminalSize(session), (event) => {
     if (session.removed) return;
     if (event.type === "output") {
       const bytes = Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0));
@@ -829,7 +842,8 @@ element("save-workspace").addEventListener("click", () => {
     setWorkspaceError("A snapshot can store up to 16 sessions.");
     return;
   }
-  snapshots = [...snapshots, { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial }) => ({ endpoint, kind, name, serial })) }];
+  snapshots = [...snapshots, { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial, usingVault }) =>
+    ({ endpoint, kind, name, serial, useVault: usingVault })) }];
   localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
   snapshotName.value = "";
   setWorkspaceError("");
@@ -852,7 +866,9 @@ element("restore-workspace").addEventListener("click", () => {
   }
   manager.close();
   changeLayout(snapshot.layout);
-  for (const { endpoint, kind, name, serial } of snapshot.sessions) openSession(endpoint, name, kind, serial ?? null);
+  for (const { endpoint, kind, name, serial, useVault } of snapshot.sessions) {
+    openSession(endpoint, name, kind, serial ?? null, useVault ?? true);
+  }
 });
 
 function message(text: string) {
@@ -911,7 +927,7 @@ element("export-transcript").addEventListener("click", () => {
 element("export-devices").addEventListener("click", () => {
   void saveText("profiles", JSON.stringify({
     version: 1,
-    devices: profiles.map(({ id: _, ...fields }) => fields),
+    devices: profiles.map(({ id: _, credentialId: _credentialId, ...fields }) => fields),
   }, null, 2));
 });
 
@@ -1075,12 +1091,18 @@ findBar.addEventListener("keydown", (event) => {
 sessionAction.addEventListener("click", () => {
   if (!active) return;
   if (active.state === "ended") {
-    const { endpoint, name, kind, serial } = active;
+    const { endpoint, name, kind, serial, usingVault } = active;
     void removeSession(active);
-    openSession(endpoint, name, kind, serial ?? null);
+    openSession(endpoint, name, kind, serial ?? null, usingVault);
   } else {
     void disconnect(active);
   }
+});
+manualConnect.addEventListener("click", () => {
+  if (active?.state !== "ended" || !active.usingVault) return;
+  const { endpoint, name, kind, serial } = active;
+  void removeSession(active);
+  openSession(endpoint, name, kind, serial ?? null, false);
 });
 element("quick-connect").addEventListener("click", () => showDialog("quick"));
 for (const id of ["add-device", "welcome-add"]) {
