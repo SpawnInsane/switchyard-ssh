@@ -1,4 +1,4 @@
-import type { DeviceTerminalPreferences, Endpoint, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
+import type { DeviceTerminalPreferences, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
 
 export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
@@ -22,6 +22,7 @@ export interface Snapshot {
   name: string;
   layout: Layout;
   sessions: SessionDescriptor[];
+  startup?: boolean;
 }
 
 export const keys = {
@@ -29,6 +30,7 @@ export const keys = {
   snapshots: "switchyard-snapshots-v1",
   notes: "switchyard-notes-v1",
   reopen: "switchyard-reopen-devices-v1",
+  defaults: "switchyard-connection-defaults-v1",
   deviceLibrary: "switchyard-device-library-v1",
 };
 
@@ -125,12 +127,13 @@ function readBackupDevice(entry: unknown): ProfileFields {
     throw new Error("Each device needs a host.");
   }
   const fields = entry as Record<string, unknown>;
-  for (const key of ["name", "username", "group"]) {
+  for (const key of ["name", "username", "group", "description"]) {
     if (fields[key] != null && typeof fields[key] !== "string") throw new Error(`Invalid device ${key}.`);
   }
   const host = entry.host.trim();
   const device: ProfileFields = { host, name: String(fields.name ?? "").trim() || host, group: String(fields.group ?? "").trim(),
     username: String(fields.username ?? "").trim(), port: profilePort(fields.port) };
+  if (typeof fields.description === "string") device.description = fields.description.trim();
   if (fields.terminal != null) device.terminal = readTerminalPreferences(fields.terminal);
   if (fields.options == null) return device;
   if (typeof fields.options !== "object" || Array.isArray(fields.options)) throw new Error("Invalid SSH options.");
@@ -141,6 +144,16 @@ function readBackupDevice(entry: unknown): ProfileFields {
     compression: options.compression ?? false, forwardAgent: options.forwardAgent ?? false, forwardX11: options.forwardX11 ?? false,
     tcpForward: options.tcpForward ?? null,
   } };
+}
+
+export function buildDeviceBackup(profiles: readonly Profile[], redact = false): string {
+  const devices = profiles.map(({ id: _id, credentialId: _credentialId, username, options, ...fields }) => {
+    if (!redact) return { ...fields, username, options };
+    if (!options) return fields;
+    const { identityFile: _identity, certificateFile: _certificate, jumpHost: _jump, ...transferable } = options;
+    return { ...fields, options: transferable };
+  });
+  return JSON.stringify({ version: 1, devices }, null, 2);
 }
 
 export function parseDevices(text: string, filename: string): ProfileFields[] {
@@ -160,6 +173,6 @@ export function parseDevices(text: string, filename: string): ProfileFields[] {
   return rows.map((row, index) => {
     if (row.length !== columns.length) throw new Error(`Device row ${index + 2} has the wrong number of columns.`);
     const get = (column: string) => row[lookup(column)]?.trim() ?? "";
-    return readBackupDevice({ host: get("host"), name: get("name"), username: get("username"), group: get("group"), port: get("port") });
+    return readBackupDevice({ host: get("host"), name: get("name"), username: get("username"), group: get("group"), port: get("port"), description: get("description") });
   });
 }

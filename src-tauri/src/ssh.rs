@@ -475,6 +475,11 @@ fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
 }
 
 #[tauri::command]
+pub fn validate_endpoint(endpoint: Endpoint) -> Result<Endpoint, String> {
+    endpoint.validated()
+}
+
+#[tauri::command]
 pub async fn start_session(
     app: tauri::AppHandle,
     endpoint: Option<Endpoint>,

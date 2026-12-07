@@ -10,7 +10,7 @@ import { bindDeviceManager } from "./device-library";
 import { bindSavedSessions } from "./saved-sessions";
 import { bindCommandLibrary } from "./command-library";
 import { bindCredentialVault } from "./credential-vault";
-import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
+import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -22,6 +22,7 @@ const dialog = element<HTMLDialogElement>("connection-dialog");
 const removeDialog = element<HTMLDialogElement>("remove-dialog");
 const form = element<HTMLFormElement>("connection-form");
 const formError = element("form-error");
+const quickSave = element<HTMLInputElement>("quick-save");
 const submit = element<HTMLButtonElement>("dialog-submit");
 const removeConfirm = element<HTMLButtonElement>("remove-confirm");
 const tabs = element("tabs");
@@ -48,7 +49,8 @@ const terminalFields = {
 let profiles: Profile[] = [];
 let profileRevision = 0;
 let editing: Profile | null = null;
-let dialogMode: "quick" | "device" = "quick";
+let dialogMode: "quick" | "device" | "defaults" = "quick";
+let connectionDefaults = readStored<Partial<Pick<Endpoint, "username" | "port" | "options" | "terminal">>>(keys.defaults, {});
 let libraryError = "";
 let layout: Layout = "tabs";
 let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000 });
@@ -159,70 +161,86 @@ function renderDevice(profile: Profile) {
   const row = make("div", "device");
   const connect = make("button", "device-connect");
   connect.type = "button";
-  connect.title = `Connect to ${profile.name}`;
-  connect.setAttribute("aria-label", connect.title);
+  connect.title = `Double-click to connect to ${profile.name}`;
+  connect.setAttribute("aria-label", profile.name);
   const emblem = make("span", "device-icon");
   emblem.innerHTML = icon("device");
   const label = make("span", "device-label");
   label.append(make("span", "device-name", profile.name), make("span", "device-address", address(profile)));
   connect.append(emblem, label);
-  connect.addEventListener("click", () => openSession(profile, profile.name));
   const edit = iconButton("icon-button device-edit", "edit", `Edit ${profile.name}`);
   edit.addEventListener("click", () => showDialog("device", profile));
   const transfer = iconButton("icon-button device-edit", "transfer", `Open SFTP for ${profile.name}`);
   transfer.addEventListener("click", () => openSession(profile, profile.name, "sftp"));
+  if (profile.description) connect.title += ` · ${profile.description}`;
   row.append(connect, transfer, edit);
   return row;
 }
 
-function showDialog(mode: "quick" | "device", profile: Profile | null = null, group = "") {
+function showDialog(mode: typeof dialogMode, profile: Profile | null = null, group = "") {
   dialogMode = mode;
   editing = profile;
   form.reset();
   (form.elements.namedItem("group") as HTMLInputElement).value = group;
   formError.hidden = true;
   const quick = mode === "quick";
-  const name = element<HTMLInputElement>("name");
-  element("field-name").hidden = quick;
-  element("field-group").hidden = quick;
+  const defaults = mode === "defaults";
+  const device = mode === "device";
+  updateProfileFields();
+  element("field-quick-save").hidden = !quick;
+  element("field-host").hidden = defaults;
+  element<HTMLInputElement>("host").required = !defaults;
+  element("reset-connection-defaults").hidden = !defaults;
   element("field-protocol").hidden = !quick;
-  element("field-credential").hidden = quick || !desktop.isDesktop();
+  element("field-credential").hidden = !device || !desktop.isDesktop();
   element<HTMLSelectElement>("protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
   element<HTMLDetailsElement>("device-terminal-options").open = false;
   element("delete-device").hidden = !profile;
-  name.required = !quick;
-  element("dialog-title").textContent = quick ? "Quick connect" : profile ? "Edit device" : "Add device";
-  submit.textContent = quick ? "Connect" : "Save device";
+  element("dialog-title").textContent = defaults ? "Connection defaults" : quick ? "Quick connect" : profile ? "Edit device" : "Add device";
+  submit.textContent = defaults ? "Save defaults" : quick ? "Connect" : "Save device";
   if (profile) {
-    for (const key of ["name", "host", "username", "port", "group"] as const) {
+    for (const key of ["name", "description", "host", "group"] as const) {
       const field = form.elements.namedItem(key) as HTMLInputElement;
       field.value = String(profile[key] ?? "");
     }
-    for (const [key, value] of Object.entries(profile.options ?? {})) {
-      const field = form.elements.namedItem(key);
-      if (!(field instanceof HTMLInputElement)) continue;
-      if (field.type === "checkbox") field.checked = value === true;
-      else field.value = String(value ?? "");
-    }
-    for (const key of Object.keys(terminalFields) as (keyof typeof terminalFields)[]) {
-      const field = form.elements.namedItem(terminalFields[key]) as HTMLInputElement | HTMLSelectElement;
-      const value = profile.terminal?.[key];
-      field.value = key === "term" && value === "xterm-256color" ? "" : String(value ?? "");
-    }
-    const forward = profile.options?.tcpForward;
-    if (forward) {
-      forwardDirection.value = forward.direction;
-      (form.elements.namedItem("forwardHost") as HTMLInputElement).value = forward.targetHost;
-      (form.elements.namedItem("listenPort") as HTMLInputElement).value = String(forward.listenPort);
-      (form.elements.namedItem("targetPort") as HTMLInputElement).value = String(forward.targetPort);
-    }
   }
-  if (!quick) credentialVault.showForDevice(profile?.credentialId ?? null);
+  const template = profile ?? connectionDefaults;
+  for (const key of ["username", "port"] as const) {
+    (form.elements.namedItem(key) as HTMLInputElement).value = String(template[key] ?? "");
+  }
+  for (const [key, value] of Object.entries(template.options ?? {})) {
+    const field = form.elements.namedItem(key);
+    if (!(field instanceof HTMLInputElement)) continue;
+    if (field.type === "checkbox") field.checked = value === true;
+    else field.value = String(value ?? "");
+  }
+  for (const key of Object.keys(terminalFields) as (keyof typeof terminalFields)[]) {
+    const field = form.elements.namedItem(terminalFields[key]) as HTMLInputElement | HTMLSelectElement;
+    const value = template.terminal?.[key];
+    field.value = key === "term" && value === "xterm-256color" ? "" : String(value ?? "");
+  }
+  const forward = template.options?.tcpForward;
+  if (forward) {
+    forwardDirection.value = forward.direction;
+    (form.elements.namedItem("forwardHost") as HTMLInputElement).value = forward.targetHost;
+    (form.elements.namedItem("listenPort") as HTMLInputElement).value = String(forward.listenPort);
+    (form.elements.namedItem("targetPort") as HTMLInputElement).value = String(forward.targetPort);
+  }
+  if (device) credentialVault.showForDevice(profile?.credentialId ?? null);
   updateForwardFields();
   dialog.showModal();
-  element<HTMLInputElement>(quick ? "host" : "name").focus();
+  if (defaults) (form.elements.namedItem("username") as HTMLInputElement).focus();
+  else element<HTMLInputElement>(quick ? "host" : "name").focus();
 }
+
+function updateProfileFields() {
+  const show = dialogMode === "device" || (dialogMode === "quick" && quickSave.checked);
+  for (const id of ["field-name", "field-group", "field-description"]) element(id).hidden = !show;
+  element<HTMLInputElement>("name").required = show;
+}
+
+quickSave.addEventListener("change", updateProfileFields);
 
 function updateForwardFields() {
   const fields = element("forward-fields");
@@ -266,9 +284,15 @@ form.addEventListener("submit", async (event) => {
       } : null,
     },
   };
-  if (dialogMode === "quick") {
+  const quick = dialogMode === "quick";
+  const kind = element<HTMLSelectElement>("protocol").value === "sftp" ? "sftp" : "ssh";
+  if (quick && availableSessionSlots() < 1) {
+    formError.textContent = "Close a session before connecting.";
+    formError.hidden = false;
+    return;
+  }
+  if (quick && !quickSave.checked) {
     dialog.close();
-    const kind = element<HTMLSelectElement>("protocol").value === "sftp" ? "sftp" : "ssh";
     openSession(endpoint, endpoint.host || "SSH session", kind);
     return;
   }
@@ -276,9 +300,23 @@ form.addEventListener("submit", async (event) => {
   submit.disabled = true;
   formError.hidden = true;
   try {
-    setProfiles(await desktop.saveProfile(editing?.id ?? null, { ...endpoint, name: value("name"), group: value("group") }));
+    if (dialogMode === "defaults") {
+      const { username, port, options, terminal } = await desktop.validateEndpoint({ ...endpoint, host: "localhost" });
+      const next = { username, port, options, terminal };
+      localStorage.setItem(keys.defaults, JSON.stringify(next));
+      connectionDefaults = next;
+      dialog.close();
+      message("Connection defaults saved.");
+      return;
+    }
+    const saved = await desktop.saveProfile(editing?.id ?? null, {
+      ...endpoint, name: value("name"), group: value("group"), description: value("description"),
+    });
+    setProfiles(saved);
     dialog.close();
     renderDevices();
+    const added = saved.at(-1);
+    if (quick && added) openSession(added, added.name, kind);
   } catch (error) {
     formError.textContent = errorMessage(error);
     formError.hidden = false;
@@ -428,7 +466,10 @@ function rememberOpenDevices() {
 }
 
 function restoreOpenDevices() {
-  if (settings.reopenDevices && desktop.isDesktop()) {
+  const startup = snapshots.find((snapshot) => snapshot.startup);
+  if (startup && desktop.isDesktop()) {
+    openSnapshot(startup);
+  } else if (settings.reopenDevices && desktop.isDesktop()) {
     const stored = readStored<ReopenDevice[]>(keys.reopen, []);
     const entries = Array.isArray(stored) ? stored : [];
     const saved = new Map(profiles.map((profile) => [profile.id, profile]));
@@ -633,6 +674,12 @@ async function removeSession(session: Session) {
   }
 }
 
+function reconnectSession(session: Session, useVault = session.usingVault) {
+  const { endpoint, name, kind, serial } = session;
+  void removeSession(session);
+  openSession(endpoint, name, kind, serial ?? null, useVault);
+}
+
 function changeLayout(next: Layout) {
   layout = next;
   layoutPicker.value = next;
@@ -746,9 +793,20 @@ const snapshotName = element<HTMLInputElement>("snapshot-name");
 const snapshotList = element<HTMLSelectElement>("workspaces");
 const workspaceError = element("workspace-error");
 
+function availableSessionSlots() {
+  return 16 - sessions.filter((session) => session.state !== "ended").length;
+}
+
 function updateBatchButtons() {
-  element<HTMLButtonElement>("disconnect-selected").disabled = ![...selectedSessions].some((session) => session.state === "open");
-  element<HTMLButtonElement>("close-selected").disabled = selectedSessions.size === 0;
+  const selected = [...selectedSessions];
+  element<HTMLButtonElement>("disconnect-selected").disabled = !selected.some((session) => session.state === "open");
+  element<HTMLButtonElement>("close-selected").disabled = !selected.length;
+  const reconnectCount = selected.filter((session) => session.state === "ended").length;
+  element<HTMLButtonElement>("reconnect-selected").disabled = reconnectCount === 0 || reconnectCount > availableSessionSlots();
+  element<HTMLButtonElement>("clone-selected").disabled = selected.length !== 1 || availableSessionSlots() < 1;
+  const index = selected.length === 1 ? sessions.indexOf(selected[0]) : -1;
+  element<HTMLButtonElement>("move-session-earlier").disabled = index < 1;
+  element<HTMLButtonElement>("move-session-later").disabled = index < 0 || index >= sessions.length - 1;
 }
 
 function renderSessionManager() {
@@ -781,17 +839,35 @@ function renderSessionManager() {
   }
   if (!visible.length) sessionList.append(make("p", "library-message", needle ? "No matching sessions." : "No sessions."));
   updateBatchButtons();
-  element<HTMLButtonElement>("save-workspace").disabled = sessions.length === 0;
+  updateSnapshotActions();
 }
 
-function renderSnapshots() {
-  const current = snapshotList.value;
+function selectedSnapshot() {
+  return snapshots.find((snapshot) => snapshot.name === snapshotList.value);
+}
+
+function updateSnapshotActions() {
+  const snapshot = selectedSnapshot();
+  const canCapture = sessions.length > 0 && sessions.length <= 16;
+  element<HTMLButtonElement>("save-workspace").disabled = !canCapture;
+  for (const id of ["restore-workspace", "delete-workspace", "rename-workspace", "duplicate-workspace"]) {
+    element<HTMLButtonElement>(id).disabled = !snapshot;
+  }
+  element<HTMLButtonElement>("update-workspace").disabled = !snapshot || !canCapture;
+  const startup = element<HTMLButtonElement>("startup-workspace");
+  startup.disabled = !snapshot || !desktop.isDesktop();
+  startup.textContent = snapshot?.startup ? "Clear startup layout" : "Open on startup";
+}
+
+function renderSnapshots(selected = snapshotList.value) {
   snapshotList.replaceChildren();
-  for (const snapshot of snapshots) snapshotList.add(new Option(snapshot.name, snapshot.name));
-  if (snapshots.some((snapshot) => snapshot.name === current)) snapshotList.value = current;
+  for (const snapshot of snapshots) {
+    const label = snapshot.startup ? `${snapshot.name} (startup)` : snapshot.name;
+    snapshotList.add(new Option(label, snapshot.name));
+  }
+  if (snapshots.some((snapshot) => snapshot.name === selected)) snapshotList.value = selected;
   snapshotList.disabled = snapshots.length === 0;
-  element<HTMLButtonElement>("restore-workspace").disabled = !snapshots.length;
-  element<HTMLButtonElement>("delete-workspace").disabled = !snapshots.length;
+  updateSnapshotActions();
 }
 
 function setWorkspaceError(message: string) {
@@ -799,8 +875,42 @@ function setWorkspaceError(message: string) {
   workspaceError.hidden = !message;
 }
 
+function persistSnapshots(next: Snapshot[], selected?: string) {
+  try {
+    localStorage.setItem(keys.snapshots, JSON.stringify(next));
+    snapshots = next;
+    setWorkspaceError("");
+    renderSnapshots(selected);
+    return true;
+  } catch (error) {
+    setWorkspaceError(errorMessage(error));
+    return false;
+  }
+}
+
+function newSnapshotName() {
+  const name = snapshotName.value.trim();
+  if (name && !snapshots.some((snapshot) => snapshot.name.toLowerCase() === name.toLowerCase())) return name;
+  setWorkspaceError(name ? "A layout with that name already exists." : "Enter a name for this layout.");
+  snapshotName.focus();
+  return null;
+}
+
+function captureSnapshot(name: string): Snapshot {
+  return { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial, usingVault }) =>
+    ({ endpoint, kind, name, serial, useVault: usingVault })) };
+}
+
+function openSnapshot(snapshot: Snapshot) {
+  changeLayout(snapshot.layout);
+  for (const { endpoint, kind, name, serial, useVault } of snapshot.sessions) {
+    openSession(endpoint, name, kind, serial ?? null, useVault ?? true);
+  }
+}
+
 element("manage-sessions").addEventListener("click", () => {
   selectedSessions.clear();
+  snapshotName.value = "";
   sessionFilter.value = "";
   setWorkspaceError("");
   renderSessionManager();
@@ -809,6 +919,10 @@ element("manage-sessions").addEventListener("click", () => {
   sessionFilter.focus();
 });
 sessionFilter.addEventListener("input", renderSessionManager);
+snapshotList.addEventListener("change", () => {
+  setWorkspaceError("");
+  updateSnapshotActions();
+});
 element("disconnect-selected").addEventListener("click", () => {
   const targets = [...selectedSessions].filter((session) => session.state === "open");
   selectedSessions.clear();
@@ -817,44 +931,77 @@ element("disconnect-selected").addEventListener("click", () => {
 element("close-selected").addEventListener("click", () => {
   for (const session of [...selectedSessions]) void removeSession(session);
 });
+element("reconnect-selected").addEventListener("click", () => {
+  const targets = [...selectedSessions].filter((session) => session.state === "ended");
+  if (!targets.length || targets.length > availableSessionSlots()) return;
+  manager.close();
+  for (const session of targets) reconnectSession(session);
+});
+element("clone-selected").addEventListener("click", () => {
+  const [session] = selectedSessions;
+  if (selectedSessions.size !== 1 || availableSessionSlots() < 1) return;
+  manager.close();
+  openSession(session.endpoint, session.name, session.kind, session.serial ?? null, session.usingVault);
+});
+function moveSelectedSession(offset: -1 | 1) {
+  const [session] = selectedSessions;
+  if (selectedSessions.size !== 1) return;
+  const index = sessions.indexOf(session);
+  const next = index + offset;
+  if (!sessions[next]) return;
+  const neighbor = sessions[next];
+  sessions[index] = neighbor;
+  sessions[next] = session;
+  if (offset < 0) panes.insertBefore(session.pane, neighbor.pane);
+  else panes.insertBefore(neighbor.pane, session.pane);
+  renderSessions();
+  fitTerminals();
+}
+
+element("move-session-earlier").addEventListener("click", () => moveSelectedSession(-1));
+element("move-session-later").addEventListener("click", () => moveSelectedSession(1));
 element("save-workspace").addEventListener("click", () => {
-  const name = snapshotName.value.trim();
-  if (!name || snapshots.some((snapshot) => snapshot.name === name)) {
-    setWorkspaceError(name ? "A layout with that name already exists." : "Enter a name for this layout.");
-    snapshotName.focus();
-    return;
-  }
-  if (sessions.length > 16) {
-    setWorkspaceError("A snapshot can store up to 16 sessions.");
-    return;
-  }
-  snapshots = [...snapshots, { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial, usingVault }) =>
-    ({ endpoint, kind, name, serial, useVault: usingVault })) }];
-  localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
-  snapshotName.value = "";
-  setWorkspaceError("");
-  renderSnapshots();
-  snapshotList.value = name;
+  const name = newSnapshotName();
+  if (name && persistSnapshots([...snapshots, captureSnapshot(name)], name)) snapshotName.value = "";
 });
 element("delete-workspace").addEventListener("click", () => {
-  snapshots = snapshots.filter((snapshot) => snapshot.name !== snapshotList.value);
-  localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
-  setWorkspaceError("");
-  renderSnapshots();
+  const snapshot = selectedSnapshot();
+  if (snapshot) persistSnapshots(snapshots.filter((entry) => entry !== snapshot));
+});
+element("rename-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  const name = newSnapshotName();
+  if (!snapshot || !name) return;
+  const next = snapshots.map((entry) => entry === snapshot ? { ...snapshot, name } : entry);
+  if (persistSnapshots(next, name)) snapshotName.value = "";
+});
+element("duplicate-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  const name = newSnapshotName();
+  if (!snapshot || !name) return;
+  const copy = { name, layout: snapshot.layout, sessions: snapshot.sessions };
+  if (persistSnapshots([...snapshots, copy], name)) snapshotName.value = "";
+});
+element("update-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  if (!snapshot) return;
+  const updated = { ...captureSnapshot(snapshot.name), startup: snapshot.startup };
+  persistSnapshots(snapshots.map((entry) => entry === snapshot ? updated : entry));
+});
+element("startup-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  if (!snapshot) return;
+  persistSnapshots(snapshots.map((entry) => ({ ...entry, startup: entry === snapshot && !snapshot.startup })));
 });
 element("restore-workspace").addEventListener("click", () => {
-  const snapshot = snapshots.find((entry) => entry.name === snapshotList.value);
+  const snapshot = selectedSnapshot();
   if (!snapshot) return;
-  const used = sessions.filter((session) => session.state !== "ended").length;
-  if (snapshot.sessions.length + used > 16) {
+  if (snapshot.sessions.length > availableSessionSlots()) {
     setWorkspaceError("Close some sessions to make room for this layout.");
     return;
   }
   manager.close();
-  changeLayout(snapshot.layout);
-  for (const { endpoint, kind, name, serial, useVault } of snapshot.sessions) {
-    openSession(endpoint, name, kind, serial ?? null, useVault ?? true);
-  }
+  openSnapshot(snapshot);
 });
 
 function message(text: string) {
@@ -911,10 +1058,7 @@ element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
 element("export-devices").addEventListener("click", () => {
-  void saveText("profiles", JSON.stringify({
-    version: 1,
-    devices: profiles.map(({ id: _, credentialId: _credentialId, ...fields }) => fields),
-  }, null, 2));
+  void saveText("profiles", buildDeviceBackup(profiles));
 });
 
 const importFile = element<HTMLInputElement>("import-file");
@@ -1076,18 +1220,27 @@ findBar.addEventListener("keydown", (event) => {
 sessionAction.addEventListener("click", () => {
   if (!active) return;
   if (active.state === "ended") {
-    const { endpoint, name, kind, serial, usingVault } = active;
-    void removeSession(active);
-    openSession(endpoint, name, kind, serial ?? null, usingVault);
+    reconnectSession(active);
   } else {
     void disconnect(active);
   }
 });
 manualConnect.addEventListener("click", () => {
   if (active?.state !== "ended" || !active.usingVault) return;
-  const { endpoint, name, kind, serial } = active;
-  void removeSession(active);
-  openSession(endpoint, name, kind, serial ?? null, false);
+  reconnectSession(active, false);
+});
+element("connection-defaults").addEventListener("click", () => showDialog("defaults"));
+element("reset-connection-defaults").addEventListener("click", () => {
+  if (submit.disabled) return;
+  try {
+    localStorage.removeItem(keys.defaults);
+    connectionDefaults = {};
+    dialog.close();
+    message("Connection defaults restored.");
+  } catch (error) {
+    formError.textContent = errorMessage(error);
+    formError.hidden = false;
+  }
 });
 element("quick-connect").addEventListener("click", () => showDialog("quick"));
 for (const id of ["add-device", "welcome-add"]) {
@@ -1108,6 +1261,8 @@ const savedSessions = bindSavedSessions({
   list: () => profiles,
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),
+  moveEntries: async (folders, ids, destination) => setProfiles(await desktop.moveProfileEntries(folders, ids, destination)),
+  deleteFolder: async (path, ids) => setProfiles(await desktop.deleteProfileFolder(path, ids)),
   addDevice: (group) => showDialog("device", null, group),
   connect: connectProfiles,
   renderDevice,
@@ -1120,6 +1275,7 @@ bindDeviceManager({
     renderDevices();
   },
   connect: connectProfiles,
+  exportDevices: (devices, redact) => desktop.saveText("profiles", buildDeviceBackup(devices, redact)),
 });
 bindCommandLibrary((name, body) => {
   if (active?.state === "open") reviewInput(active, body, false, name);

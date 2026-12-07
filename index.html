@@ -17,8 +17,8 @@
           </div>
         </div>
 
-        <div class="library-toolbar">
-          <h2>Devices</h2>
+        <div class="library-toolbar" id="session-library-toolbar">
+          <h2>Session Manager</h2>
           <div class="inline-controls">
             <button type="button" class="icon-button" id="manage-devices" title="Manage devices" aria-label="Manage devices" data-icon="list"></button>
             <button type="button" class="icon-button" id="add-device-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
@@ -37,6 +37,7 @@
           </select>
           <button type="button" class="icon-button" id="refresh-devices" title="Refresh devices" aria-label="Refresh devices" data-icon="refresh"></button>
         </div>
+        <p class="form-error session-move-error" id="session-move-error" role="alert" hidden></p>
         <div id="devices" class="devices"></div>
         <div class="sidebar-footer">
           <button type="button" class="quick-connect" id="quick-connect">
@@ -73,6 +74,7 @@
                 <button type="button" id="import-devices">Import devices</button>
                 <button type="button" id="export-devices">Export devices</button>
                 <button type="button" id="terminal-settings">Terminal settings</button>
+                <button type="button" id="connection-defaults">Connection defaults</button>
                 <button type="button" id="open-notes">Scratchpad</button>
               </div>
             </details>
@@ -115,13 +117,15 @@
           <button type="button" class="icon-button" id="dialog-close" aria-label="Close dialog" data-icon="close"></button>
         </header>
         <div class="dialog-fields">
+          <label id="field-quick-save" hidden><input type="checkbox" id="quick-save"> Save to device library</label>
           <label id="field-name">Device name<input id="name" name="name" maxlength="80" placeholder="Core switch"></label>
-          <label>Host or SSH alias<input id="host" name="host" maxlength="253" placeholder="router.example.net" autocomplete="off" spellcheck="false" required></label>
+          <label id="field-host">Host or SSH alias<input id="host" name="host" maxlength="253" placeholder="router.example.net" autocomplete="off" spellcheck="false" required></label>
           <div class="field-row">
             <label>Username <span class="optional">Optional</span><input name="username" maxlength="128" placeholder="SSH default" autocomplete="off" spellcheck="false"></label>
             <label>Port <span class="optional">Optional</span><input type="number" name="port" min="1" max="65535" placeholder="SSH default"></label>
           </div>
           <label id="field-group">Folder <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab / Switches"></label>
+          <label id="field-description" hidden>Description<input name="description" maxlength="250" placeholder="Role or location"></label>
           <label id="field-credential" hidden>Saved login
             <select name="credentialId" id="device-credential"><option value="">Use OpenSSH authentication</option></select>
           </label>
@@ -183,6 +187,7 @@
         </div>
         <footer class="dialog-footer">
           <button type="button" class="button danger" id="delete-device" hidden>Remove device</button>
+          <button type="button" class="button secondary" id="reset-connection-defaults" hidden>Reset defaults</button>
           <div class="dialog-actions">
             <button type="button" class="button secondary" id="dialog-cancel">Cancel</button>
             <button type="submit" class="button primary" id="dialog-submit"></button>
@@ -236,9 +241,12 @@
       <div class="dialog-fields folder-action-buttons">
         <button type="button" class="button primary" id="connect-device-folder">Connect all</button>
         <button type="button" class="button secondary" id="add-device-in-folder">Add device here</button>
-        <button type="button" class="button secondary" id="add-device-subfolder">New subfolder</button>
+        <button type="button" class="button secondary" id="add-device-subfolder">New folder</button>
         <button type="button" class="button secondary" id="rename-device-folder">Rename folder</button>
-        <button type="button" class="button secondary" id="remove-device-folder">Remove empty folder</button>
+        <button type="button" class="button secondary" id="move-device-folder">Move folder…</button>
+        <button type="button" class="button secondary" id="cut-device-folder">Cut folder</button>
+        <button type="button" class="button secondary" id="paste-device-folder">Paste folder</button>
+        <button type="button" class="button danger" id="remove-device-folder">Delete folder…</button>
         <p class="form-error" id="device-folder-actions-error" role="alert" hidden></p>
       </div>
     </dialog>
@@ -246,7 +254,8 @@
       <form id="device-folder-form">
         <header class="dialog-header"><h2 id="device-folder-title">New folder</h2></header>
         <div class="dialog-fields">
-          <label>Folder name<input id="device-folder-name" maxlength="60" required autocomplete="off"></label>
+          <label id="device-folder-name-field">Folder name<input id="device-folder-name" maxlength="60" required autocomplete="off"></label>
+          <label id="device-folder-parent-field" hidden>Destination<select id="device-folder-parent"></select></label>
           <p class="form-error" id="device-folder-error" role="alert" hidden></p>
         </div>
         <footer class="dialog-footer"><div class="dialog-actions">
@@ -254,6 +263,17 @@
           <button type="submit" class="button primary" id="save-device-folder">Save folder</button>
         </div></footer>
       </form>
+    </dialog>
+    <dialog id="delete-folder-dialog" aria-labelledby="delete-folder-title">
+      <header class="dialog-header"><h2 id="delete-folder-title">Delete folder</h2></header>
+      <div class="dialog-fields">
+        <p id="delete-folder-description"></p>
+        <p class="form-error" id="delete-folder-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-delete-folder" autofocus>Cancel</button>
+        <button type="button" class="button danger" id="confirm-delete-folder">Delete folder</button>
+      </div></footer>
     </dialog>
     <dialog id="session-manager" aria-labelledby="session-manager-title">
       <header class="dialog-header">
@@ -263,9 +283,13 @@
       <div class="dialog-fields">
         <label>Filter sessions<input id="session-filter" type="search" autocomplete="off"></label>
         <div id="session-list"></div>
-        <div class="inline-controls">
+        <div class="inline-controls session-manager-actions">
           <button type="button" class="button small secondary" id="disconnect-selected">Disconnect selected</button>
           <button type="button" class="button small secondary" id="close-selected">Close selected</button>
+          <button type="button" class="button small secondary" id="reconnect-selected">Reconnect selected</button>
+          <button type="button" class="button small secondary" id="clone-selected">Clone selected</button>
+          <button type="button" class="button small secondary" id="move-session-earlier">Move earlier</button>
+          <button type="button" class="button small secondary" id="move-session-later">Move later</button>
         </div>
         <h3>Workspace snapshots</h3>
         <div class="inline-controls">
@@ -276,6 +300,12 @@
           <select id="workspaces" aria-label="Saved layouts"></select>
           <button type="button" class="button small secondary" id="restore-workspace">Open layout</button>
           <button type="button" class="button small secondary" id="delete-workspace">Remove</button>
+        </div>
+        <div class="inline-controls session-manager-actions">
+          <button type="button" class="button small secondary" id="rename-workspace">Rename</button>
+          <button type="button" class="button small secondary" id="duplicate-workspace">Duplicate</button>
+          <button type="button" class="button small secondary" id="update-workspace">Replace from current</button>
+          <button type="button" class="button small secondary" id="startup-workspace">Open on startup</button>
         </div>
         <p class="form-error" id="workspace-error" role="alert" hidden></p>
       </div>
@@ -322,9 +352,11 @@
           <span id="selected-device-count" role="status"></span>
         </div>
         <div id="managed-devices"></div>
+        <label><input type="checkbox" id="redact-selected-devices" checked> Omit usernames, key paths, and jump hosts</label>
         <p class="form-error" id="device-manager-error" role="alert" hidden></p>
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="export-selected-devices">Export selected</button>
         <button type="button" class="button secondary" id="edit-selected-devices">Edit selected</button>
         <button type="button" class="button primary" id="open-selected-devices">Open selected</button>
       </div></footer>
@@ -339,6 +371,9 @@
           </div>
           <div class="bulk-field"><label><input type="checkbox" id="bulk-edit-username"> Change username</label>
             <input name="username" aria-label="New username" maxlength="128" placeholder="Leave blank for SSH default" disabled>
+          </div>
+          <div class="bulk-field"><label><input type="checkbox" id="bulk-edit-description"> Change description</label>
+            <input name="description" aria-label="New description" maxlength="250" placeholder="Leave blank to clear the description" disabled>
           </div>
           <label>Port<select name="portMode"><option value="">Keep each port</option><option value="default">Use SSH default</option><option value="explicit">Set a port</option></select></label>
           <label id="bulk-port-label" hidden>New port<input name="port" type="number" min="1" max="65535" disabled></label>

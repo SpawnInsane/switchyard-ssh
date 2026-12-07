@@ -169,10 +169,25 @@ input::placeholder { color: #849ab2; opacity: 1; }
 .device-address { color: var(--muted); font-size: 11px; }
 .device-edit { flex: none; width: 28px; height: 28px; }
 .device-edit svg { width: 14px; height: 14px; }
+.device.library-selected, .device-folder-header.library-selected { background: #203952; }
+.device-connect[draggable], .folder-toggle[draggable] { user-select: none; }
+[data-drop-position="inside"] { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-drop-position="before"] { box-shadow: inset 0 2px var(--accent); }
+[data-drop-position="after"] { box-shadow: inset 0 -2px var(--accent); }
+.session-move-error { margin: 5px 12px 0; overflow-wrap: anywhere; }
 .device-reorder { display: flex; flex: none; flex-direction: column; }
 .device-reorder .device-edit { width: 23px; height: 19px; }
 .device-reorder button:disabled { opacity: .3; }
-.folder-action-buttons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.folder-toggle.folder-cut { opacity: .55; }
+#device-folder-actions {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  width: min(260px, calc(100vw - 16px));
+}
+#device-folder-actions::backdrop { background: transparent; }
+.folder-action-buttons { gap: 4px; padding: 8px; }
+.folder-action-buttons .button { justify-content: flex-start; text-align: start; }
 .folder-action-buttons .form-error { grid-column: 1 / -1; }
 #device-folder-actions-title { overflow-wrap: anywhere; min-width: 0; }
 .sidebar-footer { padding: 13px 16px 17px; border-top: 1px solid var(--line); }
@@ -439,6 +454,9 @@ dialog::backdrop { background: #060b14b8; }
   width: auto;
 }
 .inline-controls :is(input,select) { flex: 1; min-width: 0; }
+.session-manager-actions { flex-wrap: wrap; }
+#field-quick-save { display: flex; align-items: center; gap: 6px; }
+#quick-save { width: auto; min-height: 0; }
 .layout-picker select { min-width: 92px; padding-top: 0; padding-bottom: 0; }
 .connection-options { border-top: 1px solid var(--line); padding-top: 8px; }
 .connection-options summary { cursor: pointer; font-weight: 650; }
