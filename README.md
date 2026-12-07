@@ -36,31 +36,6 @@ Open **Tools → Credential vault**, then select a saved login in the device edi
 
 Saved passwords require a direct SSH or SFTP connection, a trusted host key, and an OpenSSH client with `SSH_ASKPASS` support. Use **Connect manually** or **Quick connect** when verifying a new host key or connecting through jump hosts, keyboard-interactive authentication, or MFA.
 
-## Development checks
-
-```sh
-npm run build
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-node --test .github/scripts/calculate-release-version.test.cjs
-```
-
-Use `npm run dev` for the browser preview. It uses browser storage for device profiles. Connecting to devices requires the desktop app.
-
-## Set up release automation
-
-1. Create `develop` from `main` if needed and enable GitHub Actions.
-2. Create a fine-grained personal access token scoped to this repository with **Contents** read and write access. The token owner needs permission to push automation commits to `develop`.
-3. Add the token as `RELEASE_SYNC_TOKEN` under **Settings → Secrets and variables → Actions**.
-
-## Development and releases
-
-1. Branch from `develop`, use Conventional Commits, and add user-facing changes to [`body.md`](body.md). Open PRs against `develop`. If you squash a PR, use a Conventional Commit title.
-2. After a PR merges into `develop`, [Develop prerelease](.github/workflows/develop-prerelease.yml) updates [`src/version.json`](src/version.json) and publishes a release candidate. See [GitHub Releases](https://github.com/SpawnInsane/switchyard-ssh/releases) for release notes.
-3. For a stable release, open a PR from `develop` into `main`. Wait for [Sync release version](.github/workflows/sync-release-version.yml), confirm the expected tag in `src/version.json`, and merge using **Create a merge commit**.
-4. [Bump version](.github/workflows/bumpversion.yml) verifies the checked-in version and publishes the stable release. It resets `body.md` on `develop` when the file still matches the released copy.
-
-Feature commits and breaking-change markers trigger a minor bump. Other changes trigger a patch bump. With no stable tags, the calculator starts at `v0.0.0`. For an explicitly requested major release, add the target major number on its own line in `.github/release-major-version` and remove the file after release. GitHub release tags are tracked separately from local npm and Tauri package versions. See [`AGENTS.md`](AGENTS.md) for repository instructions.
-
 ## Security and license
 
 Report vulnerabilities privately using the [security policy](SECURITY.md). Switchyard SSH is available under the [MIT License](LICENSE.md).
