@@ -161,14 +161,13 @@ function renderDevice(profile: Profile) {
   const row = make("div", "device");
   const connect = make("button", "device-connect");
   connect.type = "button";
-  connect.title = `Connect to ${profile.name}`;
-  connect.setAttribute("aria-label", connect.title);
+  connect.title = `Double-click to connect to ${profile.name}`;
+  connect.setAttribute("aria-label", profile.name);
   const emblem = make("span", "device-icon");
   emblem.innerHTML = icon("device");
   const label = make("span", "device-label");
   label.append(make("span", "device-name", profile.name), make("span", "device-address", address(profile)));
   connect.append(emblem, label);
-  connect.addEventListener("click", () => openSession(profile, profile.name));
   const edit = iconButton("icon-button device-edit", "edit", `Edit ${profile.name}`);
   edit.addEventListener("click", () => showDialog("device", profile));
   const transfer = iconButton("icon-button device-edit", "transfer", `Open SFTP for ${profile.name}`);
@@ -1262,6 +1261,7 @@ const savedSessions = bindSavedSessions({
   list: () => profiles,
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),
+  moveEntries: async (folders, ids, destination) => setProfiles(await desktop.moveProfileEntries(folders, ids, destination)),
   deleteFolder: async (path, ids) => setProfiles(await desktop.deleteProfileFolder(path, ids)),
   addDevice: (group) => showDialog("device", null, group),
   connect: connectProfiles,

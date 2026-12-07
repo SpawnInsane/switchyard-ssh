@@ -241,6 +241,100 @@ fn rename_folder(store: &Profiles, from: &str, to: &str) -> Result<Vec<Profile>,
 }
 
 #[tauri::command]
+pub fn move_profile_entries(
+    store: tauri::State<'_, Profiles>,
+    folders: Vec<String>,
+    ids: Vec<Uuid>,
+    destination: String,
+) -> Result<Vec<Profile>, String> {
+    move_entries(&store, &folders, ids, &destination)
+}
+
+fn move_entries(
+    store: &Profiles,
+    folders: &[String],
+    ids: Vec<Uuid>,
+    destination: &str,
+) -> Result<Vec<Profile>, String> {
+    let destination = folder_key(destination);
+    if destination.chars().count() > 60 || destination.chars().any(char::is_control) {
+        return Err("Choose a destination folder with a valid path.".into());
+    }
+    let mut targets = HashSet::new();
+    let moves = folders
+        .iter()
+        .map(|folder| {
+            let source = folder_key(folder);
+            let name = source
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .ok_or("Select a folder to move.")?;
+            let prefix = format!("{source}/");
+            let target = if destination.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{destination}/{name}")
+            };
+            if destination == source || destination.starts_with(&prefix) {
+                return Err("A folder cannot be moved into itself or its descendants.");
+            }
+            if !targets.insert(target.clone()) {
+                return Err("More than one selected folder has that name.");
+            }
+            Ok((source, prefix, target))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
+    let mut profiles = store.read()?;
+    let ids: HashSet<_> = ids.into_iter().collect();
+    if profiles
+        .iter()
+        .filter(|profile| ids.contains(&profile.id))
+        .count()
+        != ids.len()
+    {
+        return Err("A selected session no longer exists.".into());
+    }
+    let mut changed = false;
+    for profile in &mut profiles {
+        let group = folder_key(&profile.fields.group);
+        let mut next = ids.contains(&profile.id).then(|| destination.clone());
+        for (source, prefix, target) in &moves {
+            if source == target {
+                continue;
+            }
+            if group == *target
+                || group
+                    .strip_prefix(target)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            {
+                return Err("A folder already exists at the destination.".into());
+            }
+            if group == *source {
+                next = Some(target.clone());
+            } else if let Some(relative) = group.strip_prefix(prefix) {
+                next = Some(format!("{target}/{relative}"));
+            }
+        }
+        if let Some(next) = next.filter(|next| *next != group) {
+            if next.chars().count() > 60 || next.chars().any(char::is_control) {
+                return Err(
+                    "This destination makes a folder path longer than 60 characters or invalid."
+                        .into(),
+                );
+            }
+            profile.fields.group = next;
+            changed = true;
+        }
+    }
+    if changed {
+        store.write(&profiles)?;
+    }
+    Ok(profiles)
+}
+
+#[tauri::command]
 pub fn delete_profile_folder(
     store: tauri::State<'_, Profiles>,
     path: String,
@@ -411,6 +505,39 @@ mod tests {
             vec![profiles[2].id, profiles[3].id]
         );
         assert_eq!(store.read().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mixed_moves_are_atomic_and_preserve_profiles() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let make = |group: &str| -> Profile {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "name": "Test", "group": group,
+                "host": "test.example", "username": "test"
+            }))
+            .unwrap()
+        };
+        let profiles = [
+            make("Lab / Routers / Core"),
+            make("Lab / Other"),
+            make("Archive / Routers / Conflict"),
+        ];
+        store.write(&profiles).unwrap();
+        let folders = ["Lab/Routers".into()];
+        let ids = vec![profiles[1].id];
+        assert!(move_entries(&store, &folders, ids.clone(), "Lab/Routers/Core").is_err());
+        assert!(move_entries(&store, &folders, ids.clone(), "Archive").is_err());
+        assert!(move_entries(&store, &folders, vec![Uuid::new_v4()], "Sites").is_err());
+        assert_eq!(store.read().unwrap()[1].fields.group, "Lab / Other");
+        let moved = move_entries(&store, &folders, ids, "Sites").unwrap();
+        assert_eq!(moved[0].fields.group, "Sites/Routers/Core");
+        assert_eq!(moved[1].fields.group, "Sites");
+        assert_eq!(moved[2].fields.group, "Archive / Routers / Conflict");
+        for (old, new) in profiles.iter().zip(moved) {
+            assert_eq!(old.id, new.id);
+            assert!(old.fields.endpoint == new.fields.endpoint);
+        }
     }
 
     #[test]

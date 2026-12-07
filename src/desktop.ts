@@ -142,6 +142,27 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
 
 const normalizedFolder = (value: string) => value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
 
+export async function moveProfileEntries(folders: string[], ids: string[], destination: string): Promise<Profile[]> {
+  if (isTauri()) return invoke("move_profile_entries", { folders, ids, destination });
+  const selected = new Set(ids);
+  const profiles = await listProfiles();
+  if (profiles.filter(({ id }) => selected.has(id)).length !== selected.size) {
+    throw new Error("A selected session no longer exists.");
+  }
+  const moves = folders.map((from) => {
+    const name = from.split("/").at(-1);
+    return { from, to: destination ? `${destination}/${name}` : name };
+  });
+  const next = profiles.map((profile) => {
+    const group = normalizedFolder(profile.group);
+    const folder = moves.find(({ from }) => group === from || group.startsWith(`${from}/`));
+    if (folder) return { ...profile, group: folder.to + group.slice(folder.from.length) };
+    return selected.has(profile.id) ? { ...profile, group: destination } : profile;
+  });
+  localStorage.setItem(previewKey, JSON.stringify(next));
+  return next;
+}
+
 export async function deleteProfileFolder(path: string, expectedIds: string[]): Promise<Profile[]> {
   if (isTauri()) return invoke("delete_profile_folder", { path, expectedIds });
   const folder = normalizedFolder(path);

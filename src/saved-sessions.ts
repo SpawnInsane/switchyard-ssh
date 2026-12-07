@@ -10,6 +10,7 @@ interface SavedSessionActions {
   list(): Profile[];
   refresh(): Promise<void>;
   renameFolder(from: string, to: string): Promise<void>;
+  moveEntries(folders: string[], ids: string[], destination: string): Promise<void>;
   deleteFolder(path: string, ids: string[]): Promise<void>;
   addDevice(group: string): void;
   connect(profiles: Profile[]): void;
@@ -17,9 +18,21 @@ interface SavedSessionActions {
   error(): string;
 }
 
+interface SessionEntry {
+  key: string;
+  parent: string;
+  path?: string;
+  row: HTMLElement;
+  button: HTMLButtonElement;
+}
+
+type DropTarget = { parent: string } | { nextTo: SessionEntry; after: boolean };
+
 export function bindSavedSessions(actions: SavedSessionActions) {
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const listing = get("devices");
+  const toolbar = get("session-library-toolbar");
+  const moveError = get("session-move-error");
   const search = get<HTMLInputElement>("device-search");
   const sorting = get<HTMLSelectElement>("device-sort");
   const refresh = get<HTMLButtonElement>("refresh-devices");
@@ -51,6 +64,12 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   let moving = false;
   let cutPath = "";
   let deletion: { path: string; ids: string[] } | null = null;
+  const entries = new Map<string, SessionEntry>();
+  const selection = new Set<string>();
+  let anchor: string | null = null;
+  let dragged: SessionEntry[] = [];
+  let dropMarker: HTMLElement | null = null;
+  let dropInProgress = false;
 
   function parentOf(path: string) {
     return folderPath(path).slice(0, -1).join("/");
@@ -126,10 +145,219 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     node.hidden = !node.textContent;
   }
 
+  function visibleEntries() {
+    return [...entries.values()].filter(({ row }) => !row.closest("[hidden]"));
+  }
+
+  function reflectSelection() {
+    for (const { key, row, button } of entries.values()) {
+      const selected = selection.has(key);
+      row.classList.toggle("library-selected", selected);
+      button.setAttribute("aria-pressed", String(selected));
+    }
+  }
+
+  function selectEntry(entry: SessionEntry, event: Pick<MouseEvent, "altKey" | "ctrlKey" | "metaKey" | "shiftKey">) {
+    const toggle = event.altKey || event.ctrlKey || event.metaKey;
+    const visible = visibleEntries();
+    const start = visible.findIndex(({ key }) => key === anchor);
+    if (!toggle) selection.clear();
+    if (event.shiftKey && start !== -1) {
+      const end = visible.indexOf(entry);
+      const range = visible.slice(Math.min(start, end), Math.max(start, end) + 1);
+      for (const { key } of range) selection.add(key);
+    } else {
+      if (toggle && selection.has(entry.key)) selection.delete(entry.key);
+      else selection.add(entry.key);
+      anchor = entry.key;
+    }
+    reflectSelection();
+  }
+
+  function markDrop(target: HTMLElement | null, position = "inside") {
+    if (dropMarker && dropMarker !== target) delete dropMarker.dataset.dropPosition;
+    dropMarker = target;
+    if (target) target.dataset.dropPosition = position;
+  }
+
+  function clearDrag() {
+    dragged = [];
+    markDrop(null);
+  }
+
+  function canReorder(entry: SessionEntry) {
+    return state.sort === "manual" && !search.value.trim() &&
+      dragged.every((item) => item.parent === entry.parent && Boolean(item.path) === Boolean(entry.path)) &&
+      !dragged.includes(entry);
+  }
+
+  function dropTarget(entry: SessionEntry, event: DragEvent): DropTarget | null {
+    if (!dragged.length || dropInProgress || dragged.includes(entry)) return null;
+    const bounds = entry.row.getBoundingClientRect();
+    const offset = (event.clientY - bounds.top) / bounds.height;
+    if (canReorder(entry) && (!entry.path || offset < 0.25 || offset > 0.75)) {
+      return { nextTo: entry, after: offset >= 0.5 };
+    }
+    const parent = entry.path;
+    return parent && dragged.every(({ path }) => !path || !withinFolder(parent, path)) ? { parent } : null;
+  }
+
+  function bindEntry(entry: SessionEntry, activate: () => void) {
+    const { button, row, key } = entry;
+    entries.set(key, entry);
+    button.draggable = true;
+    button.addEventListener("click", (event) => {
+      if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+        selectEntry(entry, event);
+      } else if (event.detail === 0 || (event.target as Element).closest(".folder-arrow")) {
+        activate();
+      } else {
+        selectEntry(entry, event);
+      }
+    });
+    button.addEventListener("dblclick", (event) => {
+      if (!(event.shiftKey || event.altKey || event.ctrlKey || event.metaKey)
+          && !(event.target as Element).closest(".folder-arrow")) activate();
+    });
+    button.addEventListener("keydown", (event) => {
+      if (event.key === " ") {
+        event.preventDefault();
+        selectEntry(entry, event);
+      }
+    });
+    button.addEventListener("dragstart", (event) => {
+      if (!event.dataTransfer || dropInProgress) {
+        event.preventDefault();
+        return;
+      }
+      if (!selection.has(key)) {
+        selection.clear();
+        selection.add(key);
+        anchor = key;
+        reflectSelection();
+      }
+      dragged = visibleEntries().filter((item) => selection.has(item.key));
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("application/x-switchyard-session", "move");
+      showError(moveError);
+    });
+    button.addEventListener("dragend", clearDrag);
+    row.addEventListener("dragover", (event) => {
+      event.stopPropagation();
+      const target = dropTarget(entry, event);
+      if (!target) {
+        markDrop(null);
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      markDrop(row, "nextTo" in target ? target.after ? "after" : "before" : "inside");
+    });
+    row.addEventListener("dragleave", (event) => {
+      if (dropMarker === row && !(event.relatedTarget instanceof Node && row.contains(event.relatedTarget))) markDrop(null);
+    });
+    row.addEventListener("drop", (event) => {
+      event.stopPropagation();
+      const target = dropTarget(entry, event);
+      if (!target) return;
+      event.preventDefault();
+      void applyDrop(target);
+    });
+  }
+
+  function reorderDrop(items: SessionEntry[], { nextTo, after }: Extract<DropTarget, { nextTo: SessionEntry }>) {
+    const siblings = [...entries.values()].filter((item) =>
+      item.parent === nextTo.parent && Boolean(item.path) === Boolean(nextTo.path));
+    const moved = new Set(items.map(({ key }) => key));
+    const order = siblings.filter(({ key }) => !moved.has(key)).map(({ key }) => key);
+    const index = order.indexOf(nextTo.key);
+    order.splice(index + Number(after), 0, ...moved);
+    const orderKey = `/${nextTo.parent}`;
+    const siblingKeys = new Set(siblings.map(({ key }) => key));
+    state.order[orderKey] = [...(state.order[orderKey] ?? []).filter((key) => !siblingKeys.has(key)), ...order];
+  }
+
+  async function moveDrop(items: SessionEntry[], parent: string) {
+    const selectedFolders = items.flatMap(({ path }) => path ? [path] : []);
+    const folders = selectedFolders.filter((path) => !selectedFolders.some((other) => other !== path && withinFolder(path, other)));
+    const devices = items.filter(({ path, parent }) => !path && !folders.some((folder) => withinFolder(parent, folder)));
+    const occupiedPaths = [...state.folders, ...actions.list().map(({ group }) => folderPath(group).join("/"))];
+    const paths = new Set<string>();
+    const relocations = folders.filter((path) => parentOf(path) !== parent).map((from) => {
+      if (withinFolder(parent, from)) throw new Error("A folder cannot be moved into itself or its descendants.");
+      const label = folderPath(from).at(-1);
+      const to = parent ? `${parent}/${label}` : String(label);
+      if (paths.has(to) || occupiedPaths.some((path) => withinFolder(path, to))) {
+        throw new Error(`A folder already exists at “${to}”.`);
+      }
+      if ([...to].length > 60 || occupiedPaths.some((path) =>
+        withinFolder(path, from) && [...(to + path.slice(from.length))].length > 60)) {
+        throw new Error("This destination makes a folder path longer than 60 characters.");
+      }
+      paths.add(to);
+      return { from, to };
+    });
+    const movedDevices = devices.filter((entry) => entry.parent !== parent);
+    if (!relocations.length && !movedDevices.length) return;
+    await actions.moveEntries(relocations.map(({ from }) => from), movedDevices.map(({ key }) => key.slice(7)), parent);
+    for (const { from, to } of relocations) renameMetadata(from, to);
+    for (const entry of movedDevices) {
+      rememberFolder(entry.parent);
+      const orderKey = `/${entry.parent}`;
+      state.order[orderKey] = (state.order[orderKey] ?? []).filter((key) => key !== entry.key);
+      const targetKey = `/${parent}`;
+      state.order[targetKey] = [...(state.order[targetKey] ?? []).filter((key) => key !== entry.key), entry.key];
+    }
+    rememberFolder(parent);
+    search.value = "";
+    const parts = folderPath(parent);
+    for (let end = 1; end <= parts.length; end++) collapsed.delete(parts.slice(0, end).join("/"));
+    selection.clear();
+    for (const { to } of relocations) selection.add(`folder:${to}`);
+    for (const { key } of movedDevices) selection.add(key);
+    anchor = [...selection][0] ?? null;
+    if (cutPath && relocations.some(({ from }) => withinFolder(cutPath, from))) cutPath = "";
+  }
+
+  async function applyDrop(target: DropTarget) {
+    const items = dragged;
+    clearDrag();
+    dropInProgress = true;
+    showError(moveError);
+    try {
+      if ("nextTo" in target) reorderDrop(items, target);
+      else await moveDrop(items, target.parent);
+      persist();
+      render();
+    } catch (error) {
+      showError(moveError, error);
+    } finally {
+      dropInProgress = false;
+    }
+  }
+
+  for (const root of [toolbar, listing]) {
+    root.addEventListener("dragover", (event) => {
+      if (!dragged.length || dropInProgress) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      markDrop(root);
+    });
+    root.addEventListener("dragleave", (event) => {
+      if (dropMarker === root && !(event.relatedTarget instanceof Node && root.contains(event.relatedTarget))) markDrop(null);
+    });
+    root.addEventListener("drop", (event) => {
+      if (!dragged.length || dropInProgress) return;
+      event.preventDefault();
+      void applyDrop({ parent: "" });
+    });
+  }
+
   function render() {
     const root = tree(search.value);
     const searching = Boolean(search.value.trim());
     const reordering = state.sort === "manual" && !searching;
+    entries.clear();
     listing.replaceChildren();
     if (!root.devices.length && !root.folders.size) {
       const message = document.createElement("p");
@@ -144,6 +372,14 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       const deviceIDs = devices.map(({ id }) => `device:${id}`);
       for (const [index, profile] of devices.entries()) {
         const row = actions.renderDevice(profile);
+        const button = row.querySelector<HTMLButtonElement>(".device-connect")!;
+        bindEntry({ key: deviceIDs[index], parent: folder.path, row, button }, () => {
+          try {
+            actions.connect([profile]);
+          } catch (error) {
+            showError(moveError, error);
+          }
+        });
         if (reordering && devices.length > 1) row.append(reorderControls(deviceIDs, index, folder.path, profile.name));
         container.append(row);
       }
@@ -167,7 +403,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
         content.className = "folder-content";
         content.hidden = !searching && collapsed.has(child.path);
         toggle.setAttribute("aria-expanded", String(!content.hidden));
-        toggle.addEventListener("click", () => {
+        const toggleFolder = () => {
           content.hidden = !content.hidden;
           toggle.setAttribute("aria-expanded", String(!content.hidden));
           if (!searching) {
@@ -175,7 +411,8 @@ export function bindSavedSessions(actions: SavedSessionActions) {
             else collapsed.delete(child.path);
             persist();
           }
-        });
+        };
+        bindEntry({ key: folderIDs[index], parent: folder.path, path: child.path, row: header, button: toggle }, toggleFolder);
         const options = button("more", `Actions for ${child.path}`);
         options.setAttribute("aria-haspopup", "dialog");
         options.addEventListener("click", () => {
@@ -198,6 +435,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     }
 
     renderContents(root, listing);
+    reflectSelection();
   }
 
   function openMenu(path: string, x: number, y: number) {
@@ -251,6 +489,12 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     state.folders = state.folders.map(remap);
     rememberFolder(parentOf(from));
     rememberFolder(to);
+    for (const key of [...selection]) {
+      if (!key.startsWith("folder:") || !withinFolder(key.slice(7), from)) continue;
+      selection.delete(key);
+      selection.add(`folder:${remap(key.slice(7))}`);
+    }
+    if (anchor?.startsWith("folder:")) anchor = `folder:${remap(anchor.slice(7))}`;
     const paths = [...collapsed].map(remap);
     collapsed.clear();
     for (const path of paths) collapsed.add(path);
@@ -287,7 +531,17 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     persist();
     render();
   });
-  search.addEventListener("input", render);
+  search.addEventListener("input", () => {
+    selection.clear();
+    anchor = null;
+    render();
+  });
+  listing.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    selection.clear();
+    anchor = null;
+    reflectSelection();
+  });
   refresh.addEventListener("click", async () => {
     refresh.disabled = true;
     try {
@@ -360,6 +614,12 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       await actions.deleteFolder(path, ids);
       const kept = (entry: string) => !withinFolder(entry, path);
       state.folders = state.folders.filter(kept);
+      for (const key of selection) {
+        const removedFolder = key.startsWith("folder:") && !kept(key.slice(7));
+        const removedDevice = key.startsWith("device:") && ids.includes(key.slice(7));
+        if (removedFolder || removedDevice) selection.delete(key);
+      }
+      if (anchor && !selection.has(anchor)) anchor = null;
       rememberFolder(parentOf(path));
       for (const entry of collapsed) if (!kept(entry)) collapsed.delete(entry);
       for (const [key, entries] of Object.entries(state.order)) {
