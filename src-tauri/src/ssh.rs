@@ -25,6 +25,75 @@ pub struct Endpoint {
     pub(crate) port: Option<u16>,
     #[serde(default)]
     options: SshOptions,
+    #[serde(default)]
+    terminal: TerminalPreferences,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+struct TerminalPreferences {
+    theme: Option<TerminalTheme>,
+    font_size: Option<u8>,
+    scrollback: Option<u32>,
+    columns: Option<u16>,
+    rows: Option<u16>,
+    cursor: Option<CursorShape>,
+    term: Option<TerminalType>,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum TerminalTheme {
+    Dark,
+    Light,
+    Solarized,
+    System,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum CursorShape {
+    Bar,
+    Block,
+    Underline,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+enum TerminalType {
+    #[serde(rename = "xterm-256color")]
+    Xterm256,
+    Xterm,
+    #[serde(rename = "vt100")]
+    Vt100,
+    Linux,
+}
+
+impl TerminalType {
+    fn as_str(&self) -> &'static str {
+        match self {
+            Self::Xterm256 => "xterm-256color",
+            Self::Xterm => "xterm",
+            Self::Vt100 => "vt100",
+            Self::Linux => "linux",
+        }
+    }
+}
+
+impl TerminalPreferences {
+    fn validate(&self) -> Result<(), String> {
+        if self
+            .font_size
+            .is_some_and(|size| !(10..=32).contains(&size))
+            || self
+                .scrollback
+                .is_some_and(|lines| !(100..=128000).contains(&lines))
+        {
+            return Err("Use a font size of 10–32 and a scrollback of 100–128,000 lines.".into());
+        }
+        terminal_size(self.columns.unwrap_or(80), self.rows.unwrap_or(24))?;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -87,6 +156,7 @@ impl Endpoint {
             return Err("The SSH port must be between 1 and 65535.".into());
         }
         self.options.validate()?;
+        self.terminal.validate()?;
         Ok(self)
     }
 
@@ -113,7 +183,17 @@ impl Endpoint {
             _ => self.host.clone(),
         };
         command.args(["--", &destination]);
-        command.env("TERM", "xterm-256color");
+        if matches!(kind, SessionKind::Ssh) {
+            command.env(
+                "TERM",
+                self.terminal
+                    .term
+                    .as_ref()
+                    .map_or("xterm-256color", TerminalType::as_str),
+            );
+        } else {
+            command.env("TERM", "xterm-256color");
+        }
         command.env("SSH_ASKPASS_REQUIRE", "never");
         command
     }
@@ -740,11 +820,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn validates_saved_terminal_overrides_and_sets_the_ssh_term() {
+        let mut endpoint: Endpoint = serde_json::from_value(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap();
+        assert_eq!(
+            endpoint.command(SessionKind::Ssh).get_env("TERM").unwrap(),
+            "xterm-256color"
+        );
+        endpoint.terminal = serde_json::from_value(serde_json::json!({
+            "theme": "light", "fontSize": 18, "scrollback": 128000, "columns": 132, "rows": 32,
+            "cursor": "block", "term": "vt100"
+        }))
+        .unwrap();
+        assert!(endpoint.clone().validated().is_ok());
+        assert_eq!(
+            endpoint.command(SessionKind::Ssh).get_env("TERM").unwrap(),
+            "vt100"
+        );
+        assert_eq!(
+            endpoint.command(SessionKind::Sftp).get_env("TERM").unwrap(),
+            "xterm-256color"
+        );
+        endpoint.terminal.columns = Some(1001);
+        assert!(endpoint.validated().is_err());
+    }
+
+    #[test]
     fn sftp_uses_its_own_port_flag_and_ipv6_destination_syntax() {
         let endpoint = Endpoint {
             host: "[fe80::1%eth0]".into(),
             username: "operator".into(),
             port: Some(2222),
+            terminal: TerminalPreferences::default(),
             options: SshOptions {
                 identity_file: "/keys/my key".into(),
                 certificate_file: "/keys/my certificate.pub".into(),
@@ -800,6 +909,7 @@ mod tests {
             username: " netops ".into(),
             port: Some(2222),
             options: SshOptions::default(),
+            terminal: TerminalPreferences::default(),
         }
         .validated()
         .unwrap();
@@ -819,6 +929,7 @@ mod tests {
             host: "branch-fw".into(),
             username: "".into(),
             options: SshOptions::default(),
+            terminal: TerminalPreferences::default(),
             port: None,
         }
         .validated()
@@ -848,6 +959,7 @@ mod tests {
                     host: host.into(),
                     username: "".into(),
                     options: SshOptions::default(),
+                    terminal: TerminalPreferences::default(),
                     port: None
                 }
                 .validated()
@@ -859,6 +971,7 @@ mod tests {
                 host: "router".into(),
                 username: "-f".into(),
                 options: SshOptions::default(),
+                terminal: TerminalPreferences::default(),
                 port: Some(22)
             }
             .validated()
@@ -869,6 +982,7 @@ mod tests {
                 host: "router".into(),
                 username: "".into(),
                 options: SshOptions::default(),
+                terminal: TerminalPreferences::default(),
                 port: Some(0)
             }
             .validated()

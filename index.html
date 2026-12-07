@@ -146,6 +146,25 @@
               </div>
             </div>
           </details>
+          <details id="device-terminal-options" class="connection-options">
+            <summary>Terminal preferences</summary>
+            <div class="option-fields">
+              <div class="field-row">
+                <label>Color scheme<select name="terminalTheme"><option value="">App default</option><option value="dark">Switchyard dark</option><option value="light">Light</option><option value="solarized">Solarized dark</option><option value="system">Follow system</option></select></label>
+                <label>Cursor<select name="terminalCursor"><option value="">Default</option><option value="block">Block</option><option value="bar">Bar</option><option value="underline">Underline</option></select></label>
+              </div>
+              <div class="field-row">
+                <label>Font size<input name="terminalFontSize" type="number" min="10" max="32" placeholder="App default"></label>
+                <label>Scrollback lines<input name="terminalScrollback" type="number" min="100" max="128000" placeholder="App default"></label>
+              </div>
+              <div class="field-row">
+                <label>Columns<input name="terminalColumns" type="number" min="2" max="1000" placeholder="Fit window"></label>
+                <label>Rows<input name="terminalRows" type="number" min="1" max="500" placeholder="Fit window"></label>
+              </div>
+              <label>SSH terminal type<select name="terminalTerm"><option value="">Default (xterm-256color)</option><option value="xterm">xterm</option><option value="vt100">vt100</option><option value="linux">linux</option></select></label>
+              <p>The SSH terminal type sets TERM on the device.</p>
+            </div>
+          </details>
           <p class="form-error" id="form-error" role="alert" hidden></p>
         </div>
         <footer class="dialog-footer">

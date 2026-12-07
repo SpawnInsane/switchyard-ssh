@@ -8,7 +8,7 @@ import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager, deviceFolders, matchesDevice, type DeviceFolder } from "./device-library";
 import { bindCommandLibrary } from "./command-library";
-import { keys, parseDevices, readStored } from "./workspace";
+import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -39,6 +39,10 @@ const findResult = element("find-result");
 const logToggle = element<HTMLButtonElement>("session-logging");
 const logPathButton = element<HTMLButtonElement>("show-log-path");
 const forwardDirection = element<HTMLSelectElement>("forward-direction");
+const terminalFields = {
+  theme: "terminalTheme", cursor: "terminalCursor", fontSize: "terminalFontSize", scrollback: "terminalScrollback",
+  columns: "terminalColumns", rows: "terminalRows", term: "terminalTerm",
+} as const;
 
 let profiles: Profile[] = [];
 let editing: Profile | null = null;
@@ -191,6 +195,7 @@ function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
   element("field-protocol").hidden = !quick;
   element<HTMLSelectElement>("protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
+  element<HTMLDetailsElement>("device-terminal-options").open = false;
   element("delete-device").hidden = !profile;
   name.required = !quick;
   element("dialog-title").textContent = quick ? "Quick connect" : profile ? "Edit device" : "Add device";
@@ -205,6 +210,11 @@ function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
       if (!(field instanceof HTMLInputElement)) continue;
       if (field.type === "checkbox") field.checked = value === true;
       else field.value = String(value ?? "");
+    }
+    for (const key of Object.keys(terminalFields) as (keyof typeof terminalFields)[]) {
+      const field = form.elements.namedItem(terminalFields[key]) as HTMLInputElement | HTMLSelectElement;
+      const value = profile.terminal?.[key];
+      field.value = key === "term" && value === "xterm-256color" ? "" : String(value ?? "");
     }
     const forward = profile.options?.tcpForward;
     if (forward) {
@@ -226,8 +236,10 @@ function updateForwardFields() {
 }
 forwardDirection.addEventListener("change", updateForwardFields);
 form.addEventListener("invalid", (event) => {
-  const options = element<HTMLDetailsElement>("connection-options");
-  if (event.target instanceof Node && options.contains(event.target)) options.open = true;
+  const target = event.target;
+  if (!(target instanceof HTMLElement)) return;
+  const options = target.closest("details");
+  if (options) options.open = true;
 }, { capture: true });
 
 form.addEventListener("submit", async (event) => {
@@ -235,10 +247,19 @@ form.addEventListener("submit", async (event) => {
   const fields = new FormData(form);
   const value = (key: string) => String(fields.get(key) ?? "").trim();
   const number = (key: string) => value(key) ? Number(value(key)) : null;
+  let terminal: Endpoint["terminal"];
+  try {
+    terminal = readTerminalPreferences(Object.fromEntries(Object.entries(terminalFields).map(([key, name]) => [key, value(name)])));
+  } catch (error) {
+    formError.textContent = errorMessage(error);
+    formError.hidden = false;
+    return;
+  }
   const endpoint: Endpoint = {
     host: value("host"),
     username: value("username"),
     port: number("port"),
+    terminal,
     options: {
       identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
       keepAlive: number("keepAlive"), socksPort: number("socksPort"),
@@ -313,8 +334,8 @@ const colors = {
 
 const systemTheme = matchMedia("(prefers-color-scheme: dark)");
 
-function terminalTheme() {
-  const theme = settings.theme === "system" ? (systemTheme.matches ? "dark" : "light") : settings.theme;
+function terminalTheme(preference = settings.theme) {
+  const theme = preference === "system" ? (systemTheme.matches ? "dark" : "light") : preference;
   if (theme === "light") {
     return {
       background: "#f6f8fb", foreground: "#102033", cursor: "#0c6149", selectionBackground: "#c1d9ef",
@@ -330,6 +351,16 @@ function terminalTheme() {
     };
   }
   return colors;
+}
+
+function terminalOptions(endpoint: Endpoint | null) {
+  const prefs = endpoint?.terminal;
+  return {
+    theme: terminalTheme(prefs?.theme ?? settings.theme),
+    fontSize: prefs?.fontSize ?? settings.fontSize,
+    scrollback: prefs?.scrollback ?? settings.scrollback,
+    cursorStyle: prefs?.cursor ?? "bar",
+  } as const;
 }
 
 function terminalSize(session: Session) {
@@ -427,7 +458,19 @@ function selectSession(session: Session, focus = true) {
 
 function fitTerminals(focus = false) {
   for (const session of sessions) {
-    if (!session.pane.hidden) session.fit.fit();
+    if (session.pane.hidden) continue;
+    const { columns, rows } = session.endpoint?.terminal ?? {};
+    if (columns == null && rows == null) {
+      session.fit.fit();
+    } else {
+      const fitted = session.fit.proposeDimensions();
+      const nextCols = columns ?? (fitted ? Math.min(fitted.cols, 1000) : session.terminal.cols);
+      const nextRows = rows ?? (fitted ? Math.min(fitted.rows, 500) : session.terminal.rows);
+      if (Number.isInteger(nextCols) && Number.isInteger(nextRows)
+        && (nextCols !== session.terminal.cols || nextRows !== session.terminal.rows)) {
+        session.terminal.resize(nextCols, nextRows);
+      }
+    }
   }
   if (focus) active?.terminal.focus();
 }
@@ -448,14 +491,14 @@ function queueInput(session: Session, bytes: Uint8Array) {
 }
 
 function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null) {
+  const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
-    theme: terminalTheme(),
+    ...terminalOptions(endpoint),
+    cols: columns ?? 80,
+    rows: rows ?? 24,
     fontFamily: '"Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace',
-    fontSize: settings.fontSize,
     lineHeight: 1.24,
     cursorBlink: true,
-    cursorStyle: "bar",
-    scrollback: settings.scrollback,
     allowProposedApi: true, // xterm's search addon uses terminal decorations.
   });
   const fit = new FitAddon();
@@ -468,6 +511,8 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   const paneLabel = make("button", "tile-label", kind === "sftp" ? `SFTP · ${name}` : name);
   paneLabel.type = "button";
   const surface = make("div", "terminal-content");
+  surface.classList.toggle("fixed-terminal-grid", columns != null || rows != null);
+  surface.classList.toggle("fixed-terminal-width", columns != null);
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
@@ -904,15 +949,15 @@ element("terminal-settings").addEventListener("click", () => {
 });
 
 function updateTerminalSettings() {
-  for (const { terminal } of sessions) {
-    terminal.options.theme = terminalTheme();
-    terminal.options.fontSize = settings.fontSize;
-    terminal.options.scrollback = settings.scrollback;
+  for (const { terminal, endpoint } of sessions) {
+    terminal.options = terminalOptions(endpoint);
   }
   fitTerminals();
 }
 systemTheme.addEventListener("change", () => {
-  if (settings.theme === "system") updateTerminalSettings();
+  if (settings.theme === "system" || sessions.some(({ endpoint }) => endpoint?.terminal?.theme === "system")) {
+    updateTerminalSettings();
+  }
 });
 element("terminal-settings-form").addEventListener("submit", (event) => {
   event.preventDefault();

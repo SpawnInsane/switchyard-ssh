@@ -7,6 +7,21 @@ export interface Endpoint {
   username: string;
   port: number | null;
   options?: SshOptions;
+  terminal?: DeviceTerminalPreferences;
+}
+
+export type TerminalTheme = "dark" | "light" | "solarized" | "system";
+export type TerminalCursor = "bar" | "block" | "underline";
+export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "linux";
+
+export interface DeviceTerminalPreferences {
+  theme?: TerminalTheme | null;
+  fontSize?: number | null;
+  scrollback?: number | null;
+  columns?: number | null;
+  rows?: number | null;
+  cursor?: TerminalCursor | null;
+  term?: TerminalType | null;
 }
 
 export interface SshOptions {

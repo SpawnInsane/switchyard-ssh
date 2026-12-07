@@ -1,7 +1,7 @@
-import type { Endpoint, ProfileFields, SerialOptions, SessionKind, SshOptions } from "./desktop";
+import type { DeviceTerminalPreferences, Endpoint, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
 
 export type Layout = "tabs" | "columns" | "rows";
-export type Theme = "dark" | "light" | "solarized" | "system";
+export type Theme = TerminalTheme;
 
 export interface TerminalSettings {
   theme: Theme;
@@ -88,6 +88,35 @@ function profilePort(value: unknown) {
   return number;
 }
 
+export function readTerminalPreferences(value: unknown): DeviceTerminalPreferences {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid terminal preferences.");
+  const data = value as Record<string, unknown>;
+  const choice = <T extends string>(label: string, input: unknown, choices: readonly T[]): T | null => {
+    if (input == null || input === "") return null;
+    const found = choices.find((entry) => entry === input);
+    if (!found) throw new Error(`Invalid terminal ${label}.`);
+    return found;
+  };
+  const integer = (label: string, input: unknown, min: number, max: number) => {
+    if (input == null || input === "") return null;
+    const number = typeof input === "string" && /^\d+$/.test(input) ? Number(input) : input;
+    if (typeof number !== "number" || !Number.isInteger(number) || number < min || number > max) {
+      throw new Error(`Terminal ${label} must be a whole number between ${min} and ${max}.`);
+    }
+    return number;
+  };
+  return {
+    theme: choice("theme", data.theme, ["dark", "light", "solarized", "system"] as const),
+    fontSize: integer("font size", data.fontSize, 10, 32),
+    scrollback: integer("scrollback", data.scrollback, 100, 128000),
+    columns: integer("columns", data.columns, 2, 1000),
+    rows: integer("rows", data.rows, 1, 500),
+    cursor: choice("cursor", data.cursor, ["bar", "block", "underline"] as const),
+    term: choice("type", data.term, ["xterm-256color", "xterm", "vt100", "linux"] as const),
+  };
+}
+
 function readBackupDevice(entry: unknown): ProfileFields {
   if (typeof entry !== "object" || entry === null || !("host" in entry)
     || typeof entry.host !== "string" || !entry.host.trim()) {
@@ -98,8 +127,9 @@ function readBackupDevice(entry: unknown): ProfileFields {
     if (fields[key] != null && typeof fields[key] !== "string") throw new Error(`Invalid device ${key}.`);
   }
   const host = entry.host.trim();
-  const device = { host, name: String(fields.name ?? "").trim() || host, group: String(fields.group ?? "").trim(),
+  const device: ProfileFields = { host, name: String(fields.name ?? "").trim() || host, group: String(fields.group ?? "").trim(),
     username: String(fields.username ?? "").trim(), port: profilePort(fields.port) };
+  if (fields.terminal != null) device.terminal = readTerminalPreferences(fields.terminal);
   if (fields.options == null) return device;
   if (typeof fields.options !== "object" || Array.isArray(fields.options)) throw new Error("Invalid SSH options.");
   const options = fields.options as Partial<SshOptions>;
