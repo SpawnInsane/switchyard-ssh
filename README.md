@@ -36,8 +36,6 @@ The app stores device profiles in the operating system's application data direct
 
 Session logging starts on demand. Open **Log file** in the status bar to see the path. A log records terminal output and can include commands or sensitive values that the remote terminal echoes. The byte inspector displays the most recent 4,096 received bytes of a tab. The serial console lists detected ports and lets you enter a device path manually. Your operating system must grant access to the selected port.
 
-The [feature coverage notes](docs/securecrt-coverage.md) track how Switchyard compares with the SecureCRT feature list.
-
 ## Saved passwords
 
 Passwords are stored in the operating system's credential store. Linux requires an unlocked Secret Service, such as GNOME Keyring or KWallet with Secret Service enabled. macOS uses Keychain and Windows uses Credential Manager. Device backups omit passwords and local vault references.
