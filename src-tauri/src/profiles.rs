@@ -15,6 +15,8 @@ use crate::ssh::Endpoint;
 #[serde(rename_all = "camelCase")]
 pub struct ProfileFields {
     name: String,
+    #[serde(default)]
+    description: String,
     group: String,
     #[serde(flatten)]
     endpoint: Endpoint,
@@ -24,6 +26,13 @@ impl ProfileFields {
     fn validated(mut self) -> Result<Self, String> {
         self.name = self.name.trim().to_owned();
         self.group = self.group.trim().to_owned();
+        self.description = self.description.trim().to_owned();
+        if self.description.chars().count() > 250 || self.description.chars().any(char::is_control)
+        {
+            return Err(
+                "Use a description of up to 250 characters without control characters.".into(),
+            );
+        }
         if self.name.is_empty() || self.name.chars().count() > 80 {
             return Err("Enter a device name of up to 80 characters.".into());
         }
@@ -57,6 +66,7 @@ enum PortEdit {
 
 #[derive(Deserialize)]
 pub struct ProfileEdit {
+    description: Option<String>,
     group: Option<String>,
     username: Option<String>,
     port: Option<PortEdit>,
@@ -65,6 +75,9 @@ pub struct ProfileEdit {
 impl ProfileEdit {
     fn apply(&self, fields: &ProfileFields) -> Result<ProfileFields, String> {
         let mut fields = fields.clone();
+        if let Some(description) = &self.description {
+            fields.description.clone_from(description);
+        }
         if let Some(group) = &self.group {
             fields.group.clone_from(group);
         }
@@ -357,6 +370,7 @@ mod tests {
             .write(&[sample(first, "switch"), sample(second, "router")])
             .unwrap();
         let change = || ProfileEdit {
+            description: Some("Primary rack".into()),
             group: Some("Lab / Core".into()),
             username: None,
             port: Some(PortEdit::Default),
@@ -372,6 +386,7 @@ mod tests {
             .unwrap();
         for profile in result {
             assert_eq!(profile.fields.group, "Lab / Core");
+            assert_eq!(profile.fields.description, "Primary rack");
             assert_eq!(profile.fields.endpoint.username, "operator");
             assert_eq!(profile.fields.endpoint.port, None);
         }

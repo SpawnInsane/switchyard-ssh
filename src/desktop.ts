@@ -65,6 +65,7 @@ interface TcpForward {
 }
 
 export interface ProfileFields extends Endpoint {
+  description?: string;
   name: string;
   group: string;
 }
@@ -74,6 +75,7 @@ export interface Profile extends ProfileFields {
 }
 
 export interface ProfileEdit {
+  description?: string;
   group?: string;
   username?: string;
   port?: { mode: "default" } | { mode: "explicit"; value: number };
@@ -129,6 +131,7 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
   }
   const next = profiles.map((profile) => selected.has(profile.id) ? {
     ...profile,
+    description: edit.description?.trim() ?? profile.description,
     group: edit.group?.trim() ?? profile.group,
     username: edit.username?.trim() ?? profile.username,
     port: edit.port ? edit.port.mode === "explicit" ? edit.port.value : null : profile.port,
@@ -151,6 +154,14 @@ export async function renameProfileFolder(from: string, to: string): Promise<Pro
   });
   localStorage.setItem(previewKey, JSON.stringify(next));
   return next;
+}
+
+export async function validateEndpoint(endpoint: Endpoint): Promise<Endpoint> {
+  if (isTauri()) return invoke("validate_endpoint", { endpoint });
+  if (endpoint.username.startsWith("-") || !/^[a-z0-9_.@-]*$/i.test(endpoint.username)) {
+    throw new Error("Enter a valid SSH username.");
+  }
+  return endpoint;
 }
 
 export async function startSession(

@@ -439,6 +439,9 @@ dialog::backdrop { background: #060b14b8; }
   width: auto;
 }
 .inline-controls :is(input,select) { flex: 1; min-width: 0; }
+.session-manager-actions { flex-wrap: wrap; }
+#field-quick-save { display: flex; align-items: center; gap: 6px; }
+#quick-save { width: auto; min-height: 0; }
 .layout-picker select { min-width: 92px; padding-top: 0; padding-bottom: 0; }
 .connection-options { border-top: 1px solid var(--line); padding-top: 8px; }
 .connection-options summary { cursor: pointer; font-weight: 650; }

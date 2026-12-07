@@ -37,6 +37,7 @@ fn main() {
             vault::save_credential,
             vault::delete_credential,
             exports::save_text,
+            ssh::validate_endpoint,
             ssh::start_session,
             ssh::list_serial_ports,
             ssh::start_serial_session,
