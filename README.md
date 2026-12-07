@@ -1,84 +1,66 @@
 # Switchyard SSH
 
-Switchyard SSH is a desktop prototype for connecting to routers, switches, firewalls, and other SSH hosts from Windows, macOS, and Linux. The app uses Rust, TypeScript, Tauri 2, and xterm.js.
+Switchyard SSH is a desktop workspace for managing routers, switches, firewalls, and other hosts over SSH. It runs on Windows, macOS, and Linux and uses the system OpenSSH client for SSH and SFTP. The desktop backend is written in Rust with Tauri 2, and the TypeScript frontend uses xterm.js.
 
 ## Run from source
 
-Install Node.js 24 LTS with npm, a stable Rust toolchain, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your operating system. The desktop app also needs OpenSSH on your PATH. On Windows, enable the OpenSSH Client optional feature if `ssh -V` fails.
+Install Node.js 24 with npm, a stable Rust toolchain, and the platform-specific [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Put `ssh` and `sftp` on your PATH. On Windows, enable the OpenSSH Client optional feature if `ssh -V` fails.
 
 ```sh
 npm ci
 npm run tauri dev
 ```
 
-To build a desktop package for your current platform, run `npm run tauri build`. Tauri lists the platform-specific [packaging and signing requirements](https://v2.tauri.app/distribute/).
+To build desktop packages for your current platform, run `npm run tauri build`. See the [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for platform requirements.
 
-## Using the prototype
+## Connect and organize devices
 
-- **Quick connect** opens a one-time session. Enter a hostname, IP address, or existing OpenSSH config alias.
-- **Add device** saves a named profile. Use `/` between folder names, for example `Lab / Switches`, or use **New folder** and **New subfolder**. A folder's action button can connect every device in it and its subfolders, add a device there, rename the folder, or remove an empty folder.
-- Search by device name, folder, host, or username. End the search with `/` to match folders only and show their contents, for example `switch/`. Use **Refresh** to reload saved profiles. Choose **Alphabetical**, **Natural order**, or **Manual order**. In manual mode the arrow buttons reorder siblings. Folder expansion and manual ordering are remembered locally.
-- **Manage devices** can select individual profiles or all visible profiles in a folder, then open them or change their folder, username, and port together. The edit dialog applies only the fields you select.
-- Open multiple tabs and switch between them. Disconnect to keep the terminal output on screen, or close the tab. Reconnect starts a fresh terminal.
+- **Quick connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Select **SFTP** to start a separate file transfer session. Saved devices also have an SFTP button.
+- **Add device** saves a named connection. Use a folder path such as `Lab / Switches` or create folders from the sidebar. Folder actions can connect all devices in a folder and its subfolders.
+- Search by name, folder, host, or username. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
+- **Manage devices** lets you open multiple profiles or change their folder, username, or port in bulk. **Tools → Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. Use **Tools → Export devices** to save a JSON backup.
 
-Leave **Username** and **Port** blank to use OpenSSH defaults or values defined in your SSH config. An existing config alias can supply an identity file or jump host. The app prompts for unknown host keys in the terminal. Compare the displayed fingerprint with a trusted copy before accepting. Manual connections prompt for passwords and key passphrases in the terminal.
+Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Profiles can specify identity and certificate paths, jump hosts, keepalives, compression, agent and X11 forwarding, and SOCKS or TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
 
-- **SFTP** opens from a device's transfer## Development checks
+## Work with sessions
+
+- Use **Layout** to switch between tabs, columns, and rows. **Active sessions** lets you filter sessions, disconnect or close them in bulk, and save snapshots of sessions and layout. Disconnecting keeps the output visible, while reconnecting starts a fresh terminal.
+- **Tools → Terminal settings** can reopen saved SSH and SFTP device tabs at startup. This is off by default. Device and Quick connect terminal preferences can override appearance, scrollback, terminal size, and the SSH `TERM` value.
+- **Tools** opens local shells and serial consoles, searches terminal output, inspects received bytes, saves transcripts, and opens a scratchpad. The serial console needs operating-system access to the selected port.
+- **Tools → Command library** organizes reusable commands into folders and supports JSON backup and import. Review and edit a command in the composer before sending it. Multiline clipboard pastes also open a review dialog.
+- **Tools → Start session log** records terminal output on demand. Select **Log file** in the status bar to see its path. Logs can contain commands or sensitive values echoed by the remote terminal.
+
+## Save credentials
+
+Open **Tools → Credential vault**, then select a saved login in the device editor. A username on the saved login takes precedence over the device username. Passwords are stored in the operating system credential store. Linux requires an unlocked Secret Service, macOS uses Keychain, and Windows uses Credential Manager. Device backups omit passwords and local vault references.
+
+Saved passwords require a direct SSH or SFTP connection, a trusted host key, and an OpenSSH client with `SSH_ASKPASS` support. Use **Connect manually** or **Quick connect** when verifying a new host key or connecting through jump hosts, keyboard-interactive authentication, or MFA.
+
+## Development checks
 
 ```sh
 npm run build
 cargo test --manifest-path src-tauri/Cargo.toml --locked
+node --test .github/scripts/calculate-release-version.test.cjs
 ```
 
-`npm run dev` runs a browser preview for frontend work. Its device list uses browser storage and its SSH sessions require the desktop app.
+Use `npm run dev` for the browser preview. It uses browser storage for device profiles. Connecting to devices requires the desktop app.
 
 ## Set up release automation
 
-1. Create `develop` from `main` if it does not already exist, and enable GitHub Actions.
-2. Create a fine-grained personal access token scoped to `SpawnInsane/switchyard-ssh` with **Contents** read and write access. The token owner must be able to push automation commits to `develop` under the repository's branch rules.
-3. Add the token under **Settings → Secrets and variables → Actions** as `RELEASE_SYNC_TOKEN`.
+1. Create `develop` from `main` if needed and enable GitHub Actions.
+2. Create a fine-grained personal access token scoped to this repository with **Contents** read and write access. The token owner needs permission to push automation commits to `develop`.
+3. Add the token as `RELEASE_SYNC_TOKEN` under **Settings → Secrets and variables → Actions**.
 
 ## Development and releases
 
-1. Create feature and fix branches from `develop`. Use Conventional Commit messages, add user-facing changes to [`body.md`](body.md), and open pull requests against `develop`. If you squash a feature PR, give the squash commit a Conventional Commit title.
-2. Merge into `develop`. [Develop prerelease](.github/workflows/develop-prerelease.yml) updates the version metadata and publishes a GitHub prerelease such as `v0.1.0-rc.1`.
-3. To publish a stable release, open a pull request from this repository's `develop` branch into `main`. Wait for [Sync release version](.github/workflows/sync-release-version.yml) to succeed and confirm the PR includes the expected stable version in [`src/version.json`](src/version.json). Merge the PR using **Create a merge commit**.
-4. [Bump version](.github/workflows/bumpversion.yml) verifies the checked-in version and publishes the stable GitHub release. It resets `body.md` on `develop` if the file still matches the released copy. The initial creation of `main` skips this job.
+1. Branch from `develop`, use Conventional Commits, and add user-facing changes to [`body.md`](body.md). Open PRs against `develop`. If you squash a PR, use a Conventional Commit title.
+2. After a PR merges into `develop`, [Develop prerelease](.github/workflows/develop-prerelease.yml) updates [`src/version.json`](src/version.json) and publishes a release candidate. See [GitHub Releases](https://github.com/SpawnInsane/switchyard-ssh/releases) for release notes.
+3. For a stable release, open a PR from `develop` into `main`. Wait for [Sync release version](.github/workflows/sync-release-version.yml), confirm the expected tag in `src/version.json`, and merge using **Create a merge commit**.
+4. [Bump version](.github/workflows/bumpversion.yml) verifies the checked-in version and publishes the stable release. It resets `body.md` on `develop` when the file still matches the released copy.
 
-## Version rules
+Feature commits and breaking-change markers trigger a minor bump. Other changes trigger a patch bump. With no stable tags, the calculator starts at `v0.0.0`. For an explicitly requested major release, add the target major number on its own line in `.github/release-major-version` and remove the file after release. GitHub release tags are tracked separately from local npm and Tauri package versions. See [`AGENTS.md`](AGENTS.md) for repository instructions.
 
-| Change | Automatic bump |
-| --- | --- |
-| A `feat:` commit | Minor |
-| A breaking change marked with `!` or a `BREAKING CHANGE:` footer | Minor |
-| Other changes | Patch |
+## Security and license
 
-For an explicitly requested major release, put the target major number on its own line in `.github/release-major-version`, such as `1` for `v1.0.0`. Remove that file after the stable release. With no stable tags, versioning starts from `v0.0.0`.
-
-The workflows track the GitHub release tag in `src/version.json`. The npm and Tauri package versions are managed separately. Keep [`AGENTS.md`](AGENTS.md) with the repository's branch and release instructions.
-
-## Verify version automation changes
-
-Run the version calculator tests with Node.js.
-
-```sh
-node --test .github/scripts/calculate-release-version.test.cjs
-```
- icon or the protocol selector in Quick connect. It uses the system `sftp` client and opens a separate connection.
-- **Layout** tiles terminals in columns or rows. **Active sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
-- **Tools** opens local shells and serial consoles, searches and highlights terminal text, records raw session logs, exports selected text or scrollback, and opens a scratchpad. Use `Ctrl+Shift+F` on Linux or Windows and `Cmd+F` on macOS to search. Multiline clipboard paste is reviewed in a dialog before it reaches the terminal.
-- **Terminal preferences** in the device editor or Quick connect can override the app's color scheme, font size, cursor, and scrollback. Set rows or columns to keep that dimension fixed when resizing. The SSH terminal type sets the remote `TERM` value while the app continues to use xterm.js.
-- **Terminal settings** can reconnect to saved SSH and SFTP device tabs on startup. This is off by default. Temporary destinations, serial consoles, and local shells are left closed.
-- Open **Tools → Credential vault** to save or update a login. In a saved device's editor, select it under **Saved login**. A vault login with a username takes precedence over the device username. With a blank vault username, Switchyard uses the device username.
-- **Command library** saves reusable text in named folders and supports JSON backup and import. Review and edit a saved command before sending it to the active terminal. The composer can remember selected inputs for the lifetime of the current tab.
-- **Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. **Export devices** saves a JSON backup.
-
-The app stores device profiles in the operating system's application data directory. SSH options include identity and certificate paths, a jump host, keepalives, compression, agent and X11 forwarding, a SOCKS listener, and a local or remote TCP forward. Switchyard requests loopback listeners for forwards created in the app. Additional proxy and forwarding rules can come from your OpenSSH config. Authentication and host keys use your existing OpenSSH configuration, agent, and known-hosts files.
-
-Session logging starts on demand. Open **Log file** in the status bar to see the path. A log records terminal output and can include commands or sensitive values that the remote terminal echoes. The byte inspector displays the most recent 4,096 received bytes of a tab. The serial console lists detected ports and lets you enter a device path manually. Your operating system must grant access to the selected port.
-
-## Saved passwords
-
-Passwords are stored in the operating system's credential store. Linux requires an unlocked Secret Service, such as GNOME Keyring or KWallet with Secret Service enabled. macOS uses Keychain and Windows uses Credential Manager. Device backups omit passwords and local vault references.
-
-Saved passwords are for direct SSH or SFTP connections using password authentication and an OpenSSH client that supports SSH_ASKPASS. The host key must already be trusted. For a new device, use **Connect manually** or **Quick connect** to verify and accept its key first. Use a manual connection for jump hosts, keyboard-interactive or MFA, or SSH aliases that change the login prompt hostname.
+Report vulnerabilities privately using the [security policy](SECURITY.md). Switchyard SSH is available under the [MIT License](LICENSE.md).
