@@ -10,7 +10,7 @@ Switchyard SSH is a local Tauri desktop app. Its frontend invokes a Rust backend
 
 ## Security expectations
 
-- Preserve OpenSSH host verification. Manual connections should surface host key prompts. Saved passwords should be sent only to a verified host through the intended authentication flow.
+- Preserve OpenSSH host verification. Manual connections show host key prompts in the terminal. Saved logins ask the operator to verify an unknown host key in a separate dialog, then let OpenSSH record the accepted key. The host key prompt receives only a confirmation response. The password is reserved for the expected password prompt after OpenSSH verifies the host. Reject changed host keys.
 - Store saved passwords in the operating system credential store. Device exports should omit passwords and local vault references. Keep passwords out of application logs and error messages. Raw session logs can contain sensitive text echoed by the remote host.
 - Keep destination and profile data separate from command options. Imported commands and remote terminal output should never trigger local execution on their own. Commands sent from the library should go to the session selected by the operator.
 - Limit file writes to destinations the operator selected or to application-managed storage. Keep app-configured forwards bound to loopback. OpenSSH configuration can supply additional forwarding rules.

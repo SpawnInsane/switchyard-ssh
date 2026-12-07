@@ -34,7 +34,7 @@ Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. 
 
 Open **Tools → Credential vault**, then select a saved login in the device editor. A username on the saved login takes precedence over the device username. Passwords are stored in the operating system credential store. Linux requires an unlocked Secret Service, macOS uses Keychain, and Windows uses Credential Manager. Device backups omit passwords and local vault references.
 
-Saved passwords require a direct SSH or SFTP connection, a trusted host key, and an OpenSSH client with `SSH_ASKPASS` support. Use **Connect manually** or **Quick connect** when verifying a new host key or connecting through jump hosts, keyboard-interactive authentication, or MFA.
+Saved passwords require a direct SSH or SFTP connection and an OpenSSH client with `SSH_ASKPASS` support. On first connection, compare the fingerprint in the host key dialog with a trusted source before selecting **Trust host key**. OpenSSH records the accepted key and continues the connection with the saved password. Use **Connect manually** or **Quick connect** for jump hosts, keyboard-interactive authentication, or MFA.
 
 ## Security and license
 
