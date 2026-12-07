@@ -23,26 +23,7 @@ To build a desktop package for your current platform, run `npm run tauri build`.
 
 Leave **Username** and **Port** blank to use OpenSSH defaults or values defined in your SSH config. An existing config alias can supply an identity file or jump host. The app prompts for unknown host keys in the terminal. Compare the displayed fingerprint with a trusted copy before accepting. Manual connections prompt for passwords and key passphrases in the terminal.
 
-- **SFTP** opens from a device's transfer icon or the protocol selector in Quick connect. It uses the system `sftp` client and opens a separate connection.
-- **Layout** tiles terminals in columns or rows. **Active sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
-- **Tools** opens local shells and serial consoles, searches and highlights terminal text, records raw session logs, exports selected text or scrollback, and opens a scratchpad. Use `Ctrl+Shift+F` on Linux or Windows and `Cmd+F` on macOS to search. Multiline clipboard paste is reviewed in a dialog before it reaches the terminal.
-- **Terminal preferences** in the device editor or Quick connect can override the app's color scheme, font size, cursor, and scrollback. Set rows or columns to keep that dimension fixed when resizing. The SSH terminal type sets the remote `TERM` value while the app continues to use xterm.js.
-- **Terminal settings** can reconnect to saved SSH and SFTP device tabs on startup. This is off by default. Temporary destinations, serial consoles, and local shells are left closed.
-- Open **Tools → Credential vault** to save or update a login. In a saved device's editor, select it under **Saved login**. A vault login with a username takes precedence over the device username. With a blank vault username, Switchyard uses the device username.
-- **Command library** saves reusable text in named folders and supports JSON backup and import. Review and edit a saved command before sending it to the active terminal. The composer can remember selected inputs for the lifetime of the current tab.
-- **Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. **Export devices** saves a JSON backup.
-
-The app stores device profiles in the operating system's application data directory. SSH options include identity and certificate paths, a jump host, keepalives, compression, agent and X11 forwarding, a SOCKS listener, and a local or remote TCP forward. Switchyard requests loopback listeners for forwards created in the app. Additional proxy and forwarding rules can come from your OpenSSH config. Authentication and host keys use your existing OpenSSH configuration, agent, and known-hosts files.
-
-Session logging starts on demand. Open **Log file** in the status bar to see the path. A log records terminal output and can include commands or sensitive values that the remote terminal echoes. The byte inspector displays the most recent 4,096 received bytes of a tab. The serial console lists detected ports and lets you enter a device path manually. Your operating system must grant access to the selected port.
-
-## Saved passwords
-
-Passwords are stored in the operating system's credential store. Linux requires an unlocked Secret Service, such as GNOME Keyring or KWallet with Secret Service enabled. macOS uses Keychain and Windows uses Credential Manager. Device backups omit passwords and local vault references.
-
-Saved passwords are for direct SSH or SFTP connections using password authentication and an OpenSSH client that supports SSH_ASKPASS. The host key must already be trusted. For a new device, use **Connect manually** or **Quick connect** to verify and accept its key first. Use a manual connection for jump hosts, keyboard-interactive or MFA, or SSH aliases that change the login prompt hostname.
-
-## Development checks
+- **SFTP** opens from a device's transfer## Development checks
 
 ```sh
 npm run build
@@ -83,3 +64,21 @@ Run the version calculator tests with Node.js.
 ```sh
 node --test .github/scripts/calculate-release-version.test.cjs
 ```
+ icon or the protocol selector in Quick connect. It uses the system `sftp` client and opens a separate connection.
+- **Layout** tiles terminals in columns or rows. **Active sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
+- **Tools** opens local shells and serial consoles, searches and highlights terminal text, records raw session logs, exports selected text or scrollback, and opens a scratchpad. Use `Ctrl+Shift+F` on Linux or Windows and `Cmd+F` on macOS to search. Multiline clipboard paste is reviewed in a dialog before it reaches the terminal.
+- **Terminal preferences** in the device editor or Quick connect can override the app's color scheme, font size, cursor, and scrollback. Set rows or columns to keep that dimension fixed when resizing. The SSH terminal type sets the remote `TERM` value while the app continues to use xterm.js.
+- **Terminal settings** can reconnect to saved SSH and SFTP device tabs on startup. This is off by default. Temporary destinations, serial consoles, and local shells are left closed.
+- Open **Tools → Credential vault** to save or update a login. In a saved device's editor, select it under **Saved login**. A vault login with a username takes precedence over the device username. With a blank vault username, Switchyard uses the device username.
+- **Command library** saves reusable text in named folders and supports JSON backup and import. Review and edit a saved command before sending it to the active terminal. The composer can remember selected inputs for the lifetime of the current tab.
+- **Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. **Export devices** saves a JSON backup.
+
+The app stores device profiles in the operating system's application data directory. SSH options include identity and certificate paths, a jump host, keepalives, compression, agent and X11 forwarding, a SOCKS listener, and a local or remote TCP forward. Switchyard requests loopback listeners for forwards created in the app. Additional proxy and forwarding rules can come from your OpenSSH config. Authentication and host keys use your existing OpenSSH configuration, agent, and known-hosts files.
+
+Session logging starts on demand. Open **Log file** in the status bar to see the path. A log records terminal output and can include commands or sensitive values that the remote terminal echoes. The byte inspector displays the most recent 4,096 received bytes of a tab. The serial console lists detected ports and lets you enter a device path manually. Your operating system must grant access to the selected port.
+
+## Saved passwords
+
+Passwords are stored in the operating system's credential store. Linux requires an unlocked Secret Service, such as GNOME Keyring or KWallet with Secret Service enabled. macOS uses Keychain and Windows uses Credential Manager. Device backups omit passwords and local vault references.
+
+Saved passwords are for direct SSH or SFTP connections using password authentication and an OpenSSH client that supports SSH_ASKPASS. The host key must already be trusted. For a new device, use **Connect manually** or **Quick connect** to verify and accept its key first. Use a manual connection for jump hosts, keyboard-interactive or MFA, or SSH aliases that change the login prompt hostname.
