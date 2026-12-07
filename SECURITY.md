@@ -1,6 +1,23 @@
-# Security
+# Security policy
 
-Report suspected vulnerabilities privately to the repository owner. Include the affected version, impact, and reproduction details.
+## Reporting a vulnerability
+
+Report suspected vulnerabilities privately to the repository owner, SpawnInsane. Use **Security → Report a vulnerability** on GitHub if private vulnerability reporting is available. Include the affected version or commit, your operating system, the conditions needed to reproduce the issue, and the security impact. Redact passwords, private keys, tokens, and sensitive terminal output from attachments. Keep reports private while the issue is being investigated.
+
+## Scope and trust boundaries
+
+Switchyard SSH is a local Tauri desktop app. Its frontend invokes a Rust backend that opens SSH, SFTP, local shell, and serial sessions. The app uses the system OpenSSH tools and credential store. Remote terminal output, imported device profiles and command libraries, and inputs to desktop IPC cross trust boundaries.
+
+## Security expectations
+
+- Preserve OpenSSH host verification. Manual connections should surface host key prompts. Saved passwords should be sent only to a verified host through the intended authentication flow.
+- Store saved passwords in the operating system credential store. Device exports should omit passwords and local vault references. Keep passwords out of application logs and error messages. Raw session logs can contain sensitive text echoed by the remote host.
+- Keep destination and profile data separate from command options. Imported commands and remote terminal output should never trigger local execution on their own. Commands sent from the library should go to the session selected by the operator.
+- Limit file writes to destinations the operator selected or to application-managed storage. Keep app-configured forwards bound to loopback. OpenSSH configuration can supply additional forwarding rules.
+
+Report issues that could expose credentials, bypass host verification, execute commands without authorization, redirect input to the wrong session, write outside an intended path, or compromise release artifacts. Include the attacker-controlled input, required user interaction, and affected assets when describing impact.
+
+## Release automation
 
 Scope the release automation credential to this repository. Restrict write access to `main` and `develop`, and protect the release workflows and their helper script through code review. See [repository setup](.github/SETUP.md) for the release credential and branch requirements.
 
