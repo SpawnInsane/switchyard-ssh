@@ -1,0 +1,145 @@
+name: Develop prerelease
+
+on:
+  push:
+    branches:
+      - develop
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: develop-prerelease
+  cancel-in-progress: false
+
+jobs:
+  calculate_version:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.release_needed.outputs.publish }}
+      new_tag: ${{ steps.calculated_version.outputs.new_tag }}
+      previous_tag: ${{ steps.calculated_version.outputs.previous_tag }}
+      release_name: ${{ steps.calculated_version.outputs.release_name }}
+    steps:
+      - name: Require a pull request merge into develop
+        id: merged_pull_request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for attempt in 1 2 3 4 5; do
+            MATCHING_PULL_REQUESTS="$(gh api "/repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/pulls" --jq '[.[] | select(.merged_at != null and .base.ref == "develop")] | length')"
+            if [ "$MATCHING_PULL_REQUESTS" -gt 0 ]; then
+              echo "publish=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "No merged pull request into develop is associated with ${GITHUB_SHA}; skipping prerelease."
+          echo "publish=false" >> "$GITHUB_OUTPUT"
+
+      - name: Check out merged revision
+        if: steps.merged_pull_request.outputs.publish == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prevent duplicate prereleases for a merge
+        if: steps.merged_pull_request.outputs.publish == 'true'
+        id: release_needed
+        run: |
+          EXISTING_TAG="$(git tag --points-at HEAD --list 'v*-rc.*' | head -n 1)"
+          if [ -n "$EXISTING_TAG" ]; then
+            echo "${GITHUB_SHA} already has prerelease tag ${EXISTING_TAG}; skipping duplicate release."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "publish=true" >> "$GITHUB_OUTPUT"
+
+      - name: Test release version calculation
+        if: steps.release_needed.outputs.publish == 'true'
+        run: node .github/scripts/calculate-release-version.test.cjs
+
+      - name: Calculate release candidate version
+        if: steps.release_needed.outputs.publish == 'true'
+        id: calculated_version
+        run: node .github/scripts/calculate-release-version.cjs --channel=rc
+
+  prepare_version:
+    needs: calculate_version
+    if: needs.calculate_version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      commit_sha: ${{ steps.version_commit.outputs.commit_sha }}
+    steps:
+      - name: Check out merged revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Update version metadata
+        env:
+          NEXT_TAG: ${{ needs.calculate_version.outputs.new_tag }}
+        run: |
+          node -e 'const fs = require("fs"); fs.writeFileSync("src/version.json", JSON.stringify({version: process.env.NEXT_TAG}, null, 2) + "\n");'
+
+      - name: Commit updated version
+        id: version_commit
+        env:
+          NEXT_TAG: ${{ needs.calculate_version.outputs.new_tag }}
+        run: |
+          if git diff --quiet -- src/version.json; then
+            echo "src/version.json is already set to ${NEXT_TAG}."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add src/version.json
+          git commit -m "chore: prepare ${NEXT_TAG} prerelease"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Push updated version
+        if: steps.version_commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configure the RELEASE_SYNC_TOKEN repository secret before publishing prereleases."
+            exit 1
+          fi
+          gh auth setup-git
+          git push origin HEAD:develop
+
+  release:
+    needs:
+      - calculate_version
+      - prepare_version
+    if: needs.calculate_version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out versioned revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare_version.outputs.commit_sha }}
+          persist-credentials: false
+
+      - name: Create prerelease
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
+        with:
+          tag: ${{ needs.calculate_version.outputs.new_tag }}
+          commit: ${{ needs.prepare_version.outputs.commit_sha }}
+          name: ${{ needs.calculate_version.outputs.release_name }}
+          bodyFile: body.md
+          generateReleaseNotes: true
+          generateReleaseNotesPreviousTag: ${{ needs.calculate_version.outputs.previous_tag }}
+          prerelease: true
+          makeLatest: false

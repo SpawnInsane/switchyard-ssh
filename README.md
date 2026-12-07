@@ -52,3 +52,36 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
 `npm run dev` runs a browser preview for frontend work. Its device list uses browser storage and its SSH sessions require the desktop app.
+
+## Set up release automation
+
+1. Create `develop` from `main` if it does not already exist, and enable GitHub Actions.
+2. Create a fine-grained personal access token scoped to `SpawnInsane/switchyard-ssh` with **Contents** read and write access. The token owner must be able to push automation commits to `develop` under the repository's branch rules.
+3. Add the token under **Settings → Secrets and variables → Actions** as `RELEASE_SYNC_TOKEN`.
+
+## Development and releases
+
+1. Create feature and fix branches from `develop`. Use Conventional Commit messages, add user-facing changes to [`body.md`](body.md), and open pull requests against `develop`. If you squash a feature PR, give the squash commit a Conventional Commit title.
+2. Merge into `develop`. [Develop prerelease](.github/workflows/develop-prerelease.yml) updates the version metadata and publishes a GitHub prerelease such as `v0.1.0-rc.1`.
+3. To publish a stable release, open a pull request from this repository's `develop` branch into `main`. Wait for [Sync release version](.github/workflows/sync-release-version.yml) to succeed and confirm the PR includes the expected stable version in [`src/version.json`](src/version.json). Merge the PR using **Create a merge commit**.
+4. [Bump version](.github/workflows/bumpversion.yml) verifies the checked-in version and publishes the stable GitHub release. It resets `body.md` on `develop` if the file still matches the released copy. The initial creation of `main` skips this job.
+
+## Version rules
+
+| Change | Automatic bump |
+| --- | --- |
+| A `feat:` commit | Minor |
+| A breaking change marked with `!` or a `BREAKING CHANGE:` footer | Minor |
+| Other changes | Patch |
+
+For an explicitly requested major release, put the target major number on its own line in `.github/release-major-version`, such as `1` for `v1.0.0`. Remove that file after the stable release. With no stable tags, versioning starts from `v0.0.0`.
+
+The workflows track the GitHub release tag in `src/version.json`. The npm and Tauri package versions are managed separately. Keep [`AGENTS.md`](AGENTS.md) with the repository's branch and release instructions.
+
+## Verify version automation changes
+
+Run the version calculator tests with Node.js.
+
+```sh
+node --test .github/scripts/calculate-release-version.test.cjs
+```
