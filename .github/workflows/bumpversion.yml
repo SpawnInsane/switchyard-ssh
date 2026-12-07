@@ -1,0 +1,120 @@
+name: Bump version
+on:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  calculate_version:
+    if: github.event.created == false
+    runs-on: ubuntu-latest
+    outputs:
+      new_tag: ${{ steps.calculated_version.outputs.new_tag }}
+      new_version: ${{ steps.calculated_version.outputs.new_version }}
+      previous_tag: ${{ steps.calculated_version.outputs.previous_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Calculate release version
+        id: calculated_version
+        run: node .github/scripts/calculate-release-version.cjs --channel=stable
+      - name: Verify checked-in version
+        env:
+          CALCULATED_TAG: ${{ steps.calculated_version.outputs.new_tag }}
+        run: |
+          FILE_TAG="$(jq -r '.version' src/version.json)"
+          if [ -z "$CALCULATED_TAG" ] || [ "$CALCULATED_TAG" = "undefined" ]; then
+            echo "::error::Unable to calculate the next release version."
+            exit 1
+          fi
+          if [ "$FILE_TAG" != "$CALCULATED_TAG" ]; then
+            echo "::error::src/version.json contains $FILE_TAG; expected $CALCULATED_TAG."
+            exit 1
+          fi
+
+  build_installers:
+    needs: calculate_version
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      ref: ${{ github.sha }}
+      release_tag: ${{ needs.calculate_version.outputs.new_tag }}
+
+  release:
+    needs:
+      - calculate_version
+      - build_installers
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Download installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+
+      - name: Create a GitHub release
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
+        with:
+          tag: ${{ needs.calculate_version.outputs.new_tag }}
+          commit: ${{ github.sha }}
+          name: Release ${{ needs.calculate_version.outputs.new_tag }}
+          bodyFile: body.md
+          artifacts: installers/*
+          artifactErrorsFailBuild: true
+          immutableCreate: true
+          generateReleaseNotes: true
+          generateReleaseNotesPreviousTag: ${{ needs.calculate_version.outputs.previous_tag }}
+          makeLatest: true
+
+  reset_release_notes:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the released revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Reset develop release notes when unchanged
+        id: reset_notes
+        run: |
+          git show origin/develop:body.md > "$RUNNER_TEMP/develop-body.md"
+          if ! cmp -s body.md "$RUNNER_TEMP/develop-body.md"; then
+            echo "develop/body.md changed after the release; preserving its newer notes."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          git checkout -B develop origin/develop
+          printf '# Release notes\n' > body.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add body.md
+          git commit -m "chore: start next release notes"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push reset release notes
+        if: steps.reset_notes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Configure the RELEASE_SYNC_TOKEN repository secret before resetting release notes."
+            exit 1
+          fi
+          gh auth setup-git
+          git push origin HEAD:develop
