@@ -8,20 +8,34 @@ export interface DeviceFolder {
   folders: Map<string, DeviceFolder>;
 }
 
+export type DeviceSort = "alphabetical" | "natural" | "manual";
+export interface DeviceLibraryState {
+  folders: string[];
+  collapsed: string[];
+  sort: DeviceSort;
+  order: Record<string, string[]>;
+}
+
+const alphabetical = new Intl.Collator();
+const natural = new Intl.Collator(undefined, { numeric: true });
+
 export function folderPath(group: string): string[] {
   return group.split("/").map((part) => part.trim()).filter(Boolean);
 }
 
-export function matchesDevice(profile: Profile, query: string) {
-  return [profile.name, profile.group, profile.host, profile.username,
-    folderPath(profile.group).join("/")].some((part) => part.toLocaleLowerCase().includes(query));
+export function withinFolder(path: string, folder: string) {
+  return !folder || path === folder || path.startsWith(`${folder}/`);
 }
 
-export function deviceFolders(profiles: Profile[]): DeviceFolder {
+export function deviceFolders(profiles: Profile[], folders: string[] = [], query = ""): DeviceFolder {
   const root: DeviceFolder = { path: "", name: "", devices: [], folders: new Map() };
-  for (const profile of [...profiles].sort((a, b) => a.name.localeCompare(b.name))) {
+  const needle = query.trim().toLocaleLowerCase();
+  const folderSearch = needle.endsWith("/");
+  const folderNeedle = folderPath(needle.slice(0, -1)).join("/");
+
+  function ensureFolder(group: string) {
     let folder = root;
-    for (const part of folderPath(profile.group)) {
+    for (const part of folderPath(group)) {
       let child = folder.folders.get(part);
       if (!child) {
         const path = folder.path ? `${folder.path}/${part}` : part;
@@ -30,13 +44,51 @@ export function deviceFolders(profiles: Profile[]): DeviceFolder {
       }
       folder = child;
     }
-    folder.devices.push(profile);
+    return folder;
+  }
+
+  function matchesFolder(group: string) {
+    const path = folderPath(group.toLocaleLowerCase()).join("/");
+    return path !== "" && path.includes(folderNeedle);
+  }
+
+  for (const path of folders) {
+    if (!needle || (folderSearch && matchesFolder(path))) ensureFolder(path);
+  }
+  for (const profile of profiles) {
+    const matches = folderSearch
+      ? matchesFolder(profile.group)
+      : [profile.name, profile.host, profile.username, profile.group, folderPath(profile.group).join("/")]
+        .some((part) => part.toLocaleLowerCase().includes(needle));
+    if (matches) ensureFolder(profile.group).devices.push(profile);
   }
   return root;
 }
 
+export function orderedEntries<T extends { name: string }>(
+  entries: Iterable<T>,
+  id: (entry: T) => string,
+  state: DeviceLibraryState,
+  parent: string,
+): T[] {
+  const positions = new Map((state.order[parent] ?? []).map((key, index) => [key, index]));
+  const collator = state.sort === "natural" ? natural : alphabetical;
+  return [...entries].sort((a, b) => {
+    if (state.sort === "manual") {
+      const index = (item: T) => positions.get(id(item)) ?? Number.MAX_SAFE_INTEGER;
+      const order = index(a) - index(b);
+      if (order) return order;
+    }
+    return collator.compare(a.name, b.name);
+  });
+}
+
+export function devicesIn(folder: DeviceFolder): Profile[] {
+  return folder.devices.concat(...[...folder.folders.values()].map(devicesIn));
+}
+
 interface DeviceManagerActions {
-  list(): Profile[];
+  tree(query: string): DeviceFolder;
   set(profiles: Profile[]): void;
   connect(profiles: Profile[]): void;
 }
@@ -62,9 +114,8 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
   const portMode = form.elements.namedItem("portMode") as HTMLSelectElement;
   const port = form.elements.namedItem("port") as HTMLInputElement;
 
-  const visible = () => actions.list().filter((profile) => matchesDevice(profile, filter.value.trim().toLocaleLowerCase()))
-    .sort((a, b) => a.group.localeCompare(b.group) || a.name.localeCompare(b.name));
-  const selection = () => actions.list().filter(({ id }) => selected.has(id));
+  const visible = () => devicesIn(actions.tree(filter.value));
+  const selection = () => devicesIn(actions.tree("")).filter(({ id }) => selected.has(id));
 
   function setError(element: HTMLElement, error: unknown = "") {
     element.textContent = error instanceof Error ? error.message : String(error);
@@ -77,36 +128,80 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     selectShown.disabled = !shown.length;
     selectShown.checked = shown.length > 0 && shown.length === checked;
     selectShown.indeterminate = checked > 0 && shown.length !== checked;
-    const size = selected.size;
+    const size = selection().length;
     get("selected-device-count").textContent = `${size} selected`;
     edit.disabled = open.disabled = size === 0;
   }
 
   function render() {
     listing.replaceChildren();
-    const devices = visible();
+    const tree = actions.tree(filter.value);
+    const devices = devicesIn(tree);
     if (!devices.length) listing.textContent = "No matching devices.";
-    for (const device of devices) {
+    const checks = new Map<string, HTMLInputElement>();
+    const groups: Array<{ check: HTMLInputElement; devices: Profile[] }> = [];
+    function reflectFolders() {
+      for (const { check, devices } of groups) {
+        const count = devices.filter(({ id }) => selected.has(id)).length;
+        check.checked = count === devices.length;
+        check.indeterminate = count > 0 && count < devices.length;
+      }
+      reflectSelection();
+    }
+
+    function renderDevice(device: Profile, container: HTMLElement) {
       const row = document.createElement("label");
       row.className = "managed-device";
       const check = document.createElement("input");
       check.type = "checkbox";
       check.checked = selected.has(device.id);
+      checks.set(device.id, check);
       const label = document.createElement("span");
       const name = document.createElement("strong");
       name.textContent = device.name;
       const extra = document.createElement("small");
-      extra.textContent = [folderPath(device.group).join(" / "), device.host].filter(Boolean).join(" · ");
+      extra.textContent = device.host;
       label.append(name, extra);
       row.append(check, label);
-      listing.append(row);
+      container.append(row);
       check.addEventListener("change", () => {
         if (check.checked) selected.add(device.id);
         else selected.delete(device.id);
-        reflectSelection();
+        reflectFolders();
       });
     }
-    reflectSelection();
+
+    function renderFolder(folder: DeviceFolder, container: HTMLElement) {
+      for (const device of folder.devices) renderDevice(device, container);
+      for (const child of folder.folders.values()) {
+        const descendants = devicesIn(child);
+        if (!descendants.length) continue;
+        const branch = document.createElement("div");
+        branch.className = "managed-device-branch";
+        const label = document.createElement("label");
+        label.className = "managed-device managed-device-folder";
+        const check = document.createElement("input");
+        check.type = "checkbox";
+        check.setAttribute("aria-label", `Select visible devices in ${child.path}`);
+        label.append(check, child.name);
+        branch.append(label);
+        container.append(branch);
+        groups.push({ check, devices: descendants });
+        check.addEventListener("change", () => {
+          for (const { id } of descendants) {
+            if (check.checked) selected.add(id);
+            else selected.delete(id);
+            const deviceCheck = checks.get(id);
+            if (deviceCheck) deviceCheck.checked = check.checked;
+          }
+          reflectFolders();
+        });
+        renderFolder(child, branch);
+      }
+    }
+
+    renderFolder(tree, listing);
+    reflectFolders();
   }
 
   function reflectEdits() {
@@ -137,7 +232,8 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
   edit.addEventListener("click", () => {
     form.reset();
     setError(bulkError);
-    get("bulk-device-count").textContent = `Apply these changes to ${selected.size} selected ${selected.size === 1 ? "device" : "devices"}.`;
+    const count = selection().length;
+    get("bulk-device-count").textContent = `Apply these changes to ${count} selected ${count === 1 ? "device" : "devices"}.`;
     reflectEdits();
     bulk.showModal();
     editGroup.focus();
@@ -175,7 +271,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     form.inert = true;
     setError(bulkError);
     try {
-      actions.set(await updateProfiles([...selected], changes));
+      actions.set(await updateProfiles(selection().map(({ id }) => id), changes));
       render();
       bulk.close();
     } catch (error) {

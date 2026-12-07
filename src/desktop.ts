@@ -115,6 +115,22 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
   localStorage.setItem(previewKey, JSON.stringify(next));
   return next;
 }
+
+export async function renameProfileFolder(from: string, to: string): Promise<Profile[]> {
+  if (isTauri()) return invoke("rename_profile_folder", { from, to });
+  const normalize = (value: string) => value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+  const profiles = await listProfiles();
+  const next = profiles.map((profile) => {
+    const path = normalize(profile.group);
+    if (path === to || path.startsWith(`${to}/`)) throw new Error("A folder already exists at the destination.");
+    if (path !== from && !path.startsWith(`${from}/`)) return profile;
+    const group = to + path.slice(from.length);
+    if ([...group].length > 60) throw new Error("Folder paths must be at most 60 characters.");
+    return { ...profile, group };
+  });
+  localStorage.setItem(previewKey, JSON.stringify(next));
+  return next;
+}
 export async function startSession(
   endpoint: Endpoint | null,
   kind: SessionKind,

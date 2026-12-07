@@ -6,7 +6,8 @@ import "./style.css";
 import * as desktop from "./desktop";
 import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
-import { bindDeviceManager, deviceFolders, matchesDevice, type DeviceFolder } from "./device-library";
+import { bindDeviceManager } from "./device-library";
+import { bindSavedSessions } from "./saved-sessions";
 import { bindCommandLibrary } from "./command-library";
 import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
@@ -16,8 +17,6 @@ for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
   item.innerHTML = icon(item.dataset.icon as Icon);
 }
 
-const devices = element("devices");
-const search = element<HTMLInputElement>("device-search");
 const dialog = element<HTMLDialogElement>("connection-dialog");
 const removeDialog = element<HTMLDialogElement>("remove-dialog");
 const form = element<HTMLFormElement>("connection-form");
@@ -45,6 +44,7 @@ const terminalFields = {
 } as const;
 
 let profiles: Profile[] = [];
+let profileRevision = 0;
 let editing: Profile | null = null;
 let dialogMode: "quick" | "device" = "quick";
 let libraryError = "";
@@ -73,7 +73,6 @@ interface Session extends SessionDescriptor {
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
-const collapsedFolders = new Set<string>();
 let active: Session | null = null;
 let deviceRestoreReady = false;
 
@@ -118,49 +117,37 @@ function destination(session: SessionDescriptor) {
 const sessionKinds: Record<SessionKind, string> = { ssh: "SSH", sftp: "SFTP", local: "Local shell", serial: "Serial" };
 
 function renderDevices() {
-  devices.replaceChildren();
-  const needle = search.value.trim().toLocaleLowerCase();
-  const visible = profiles.filter((profile) => matchesDevice(profile, needle));
-  if (!visible.length) {
-    const message = libraryError || (needle ? "No matching devices." : "No saved devices yet.");
-    devices.append(make("p", "library-message", message));
-    return;
-  }
-
-  const tree = deviceFolders(visible);
-  if (tree.devices.length) {
-    const ungrouped = make("section", "device-group");
-    ungrouped.append(make("h3", "group-name", "Ungrouped"), ...tree.devices.map(renderDevice));
-    devices.append(ungrouped);
-  }
-  for (const folder of sortedFolders(tree)) devices.append(renderDeviceFolder(folder, Boolean(needle)));
+  savedSessions.render();
 }
 
-function sortedFolders(folder: DeviceFolder) {
-  return [...folder.folders.values()].sort((a, b) => a.name.localeCompare(b.name));
+function setProfiles(next: Profile[]) {
+  profiles = next;
+  profileRevision++;
+  libraryError = "";
 }
 
-function renderDeviceFolder(folder: DeviceFolder, searching: boolean): HTMLElement {
-  const section = make("section", "device-group");
-  const toggle = make("button", "folder-toggle");
-  toggle.type = "button";
-  toggle.title = folder.path;
-  const arrow = make("span", "folder-arrow");
-  arrow.innerHTML = icon("chevron");
-  toggle.append(arrow, make("span", "", folder.name));
-  const content = make("div", "folder-content");
-  content.hidden = !searching && collapsedFolders.has(folder.path);
-  toggle.setAttribute("aria-expanded", String(!content.hidden));
-  toggle.addEventListener("click", () => {
-    content.hidden = !content.hidden;
-    toggle.setAttribute("aria-expanded", String(!content.hidden));
-    if (content.hidden) collapsedFolders.add(folder.path);
-    else collapsedFolders.delete(folder.path);
-  });
-  content.append(...folder.devices.map(renderDevice));
-  for (const child of sortedFolders(folder)) content.append(renderDeviceFolder(child, searching));
-  section.append(toggle, content);
-  return section;
+async function refreshDevices() {
+  const revision = profileRevision;
+  try {
+    const next = await desktop.listProfiles();
+    if (revision !== profileRevision) return true;
+    setProfiles(next);
+    renderDevices();
+    return true;
+  } catch (error) {
+    if (revision !== profileRevision) return true;
+    libraryError = errorMessage(error);
+    if (profiles.length) message(libraryError);
+    renderDevices();
+    return false;
+  }
+}
+
+function connectProfiles(devices: Profile[]) {
+  const used = sessions.filter((session) => session.state !== "ended").length;
+  if (devices.length + used > 16) throw new Error("Choose fewer devices or close some sessions.");
+  for (const device of devices) openSession(device, device.name);
+  requestAnimationFrame(() => fitTerminals(true));
 }
 
 function renderDevice(profile: Profile) {
@@ -183,10 +170,11 @@ function renderDevice(profile: Profile) {
   return row;
 }
 
-function showDialog(mode: "quick" | "device", profile: Profile | null = null) {
+function showDialog(mode: "quick" | "device", profile: Profile | null = null, group = "") {
   dialogMode = mode;
   editing = profile;
   form.reset();
+  (form.elements.namedItem("group") as HTMLInputElement).value = group;
   formError.hidden = true;
   const quick = mode === "quick";
   const name = element<HTMLInputElement>("name");
@@ -280,8 +268,7 @@ form.addEventListener("submit", async (event) => {
   submit.disabled = true;
   formError.hidden = true;
   try {
-    profiles = await desktop.saveProfile(editing?.id ?? null, { ...endpoint, name: value("name"), group: value("group") });
-    libraryError = "";
+    setProfiles(await desktop.saveProfile(editing?.id ?? null, { ...endpoint, name: value("name"), group: value("group") }));
     dialog.close();
     renderDevices();
   } catch (error) {
@@ -303,8 +290,7 @@ removeConfirm.addEventListener("click", async () => {
   if (!editing) return;
   removeConfirm.disabled = true;
   try {
-    profiles = await desktop.deleteProfile(editing.id);
-    libraryError = "";
+    setProfiles(await desktop.deleteProfile(editing.id));
     removeDialog.close();
     dialog.close();
     renderDevices();
@@ -925,8 +911,7 @@ importFile.addEventListener("change", async () => {
     if (file.size > 8 * 1024 * 1024) throw new Error("Choose a device backup under 8 MB.");
     const entries = parseDevices(await file.text(), file.name);
     const before = profiles.length;
-    profiles = await desktop.importProfiles(entries);
-    libraryError = "";
+    setProfiles(await desktop.importProfiles(entries));
     renderDevices();
     const added = profiles.length - before;
     message(`Imported ${added} ${added === 1 ? "device" : "devices"}.`);
@@ -1097,19 +1082,22 @@ dialog.addEventListener("cancel", (event) => {
 removeDialog.addEventListener("cancel", (event) => {
   if (removeConfirm.disabled) event.preventDefault();
 });
-search.addEventListener("input", renderDevices);
-bindDeviceManager({
+const savedSessions = bindSavedSessions({
   list: () => profiles,
+  refresh: async () => { await refreshDevices(); },
+  renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),
+  addDevice: (group) => showDialog("device", null, group),
+  connect: connectProfiles,
+  renderDevice,
+  error: () => libraryError,
+});
+bindDeviceManager({
+  tree: savedSessions.tree,
   set: (devices) => {
-    profiles = devices;
+    setProfiles(devices);
     renderDevices();
   },
-  connect: (devices) => {
-    const used = sessions.filter((session) => session.state !== "ended").length;
-    if (devices.length + used > 16) throw new Error("Choose fewer devices or close some sessions.");
-    for (const device of devices) openSession(device, device.name);
-    requestAnimationFrame(() => fitTerminals(true));
-  },
+  connect: connectProfiles,
 });
 bindCommandLibrary((name, body) => {
   if (active?.state === "open") reviewInput(active, body, false, name);
@@ -1121,11 +1109,6 @@ new ResizeObserver(() => {
 }).observe(panes);
 
 renderSessions();
-void desktop.listProfiles().then((result) => {
-  profiles = result;
-  renderDevices();
-  restoreOpenDevices();
-}).catch((error: unknown) => {
-  libraryError = errorMessage(error);
-  renderDevices();
+void refreshDevices().then((loaded) => {
+  if (loaded) restoreOpenDevices();
 });

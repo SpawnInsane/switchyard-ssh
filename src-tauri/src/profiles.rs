@@ -157,6 +157,64 @@ pub fn list_profiles(store: tauri::State<'_, Profiles>) -> Result<Vec<Profile>, 
     store.read()
 }
 
+fn folder_key(group: &str) -> String {
+    group
+        .split('/')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[tauri::command]
+pub fn rename_profile_folder(
+    store: tauri::State<'_, Profiles>,
+    from: String,
+    to: String,
+) -> Result<Vec<Profile>, String> {
+    rename_folder(&store, &from, &to)
+}
+
+fn rename_folder(store: &Profiles, from: &str, to: &str) -> Result<Vec<Profile>, String> {
+    let from = folder_key(from);
+    let to = folder_key(to);
+    if from.is_empty()
+        || to.is_empty()
+        || from == to
+        || to.starts_with(&format!("{from}/"))
+        || to.chars().count() > 60
+        || to.chars().any(char::is_control)
+    {
+        return Err("Enter a different folder path of up to 60 characters.".into());
+    }
+    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
+    let mut profiles = store.read()?;
+    let from_prefix = format!("{from}/");
+    let to_prefix = format!("{to}/");
+    let mut changed = false;
+    for profile in &mut profiles {
+        let group = folder_key(&profile.fields.group);
+        if group == to || group.starts_with(&to_prefix) {
+            return Err("A folder already exists at the destination.".into());
+        }
+        let destination = if group == from {
+            to.clone()
+        } else if let Some(relative) = group.strip_prefix(&from_prefix) {
+            format!("{to}/{relative}")
+        } else {
+            continue;
+        };
+        let mut fields = profile.fields.clone();
+        fields.group = destination;
+        profile.fields = fields.validated()?;
+        changed = true;
+    }
+    if changed {
+        store.write(&profiles)?;
+    }
+    Ok(profiles)
+}
+
 #[tauri::command]
 pub fn save_profile(
     store: tauri::State<'_, Profiles>,
@@ -228,6 +286,41 @@ pub fn import_profiles(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_rename_preserves_profile_ids_and_leaves_storage_unchanged_on_conflict() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let sample = |name: &str, group: &str| {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "name": name, "group": group,
+                "host": "test.example", "username": "operator", "port": 2222
+            }))
+            .unwrap()
+        };
+        let profiles = [
+            sample("Root", " Lab "),
+            sample("Router", "Lab / Routers"),
+            sample("Other", "LabArchive"),
+            sample("Existing", "Network / Switches"),
+        ];
+        store.write(&profiles).unwrap();
+        assert!(rename_folder(&store, "Lab", "Network").is_err());
+        assert!(rename_folder(&store, "Lab", &"x".repeat(60)).is_err());
+        let unchanged = store.read().unwrap();
+        for (before, after) in profiles.iter().zip(unchanged) {
+            assert_eq!(before.fields.group, after.fields.group);
+        }
+
+        let renamed = rename_folder(&store, "Lab", "Sites").unwrap();
+        assert_eq!(renamed[0].fields.group, "Sites");
+        assert_eq!(renamed[1].fields.group, "Sites/Routers");
+        assert_eq!(renamed[2].fields.group, "LabArchive");
+        for (before, after) in profiles.iter().zip(renamed) {
+            assert_eq!(before.id, after.id);
+            assert_eq!(after.fields.endpoint.port, Some(2222));
+        }
+    }
 
     #[test]
     fn bulk_edits_preserve_other_fields_and_abort_if_a_device_is_missing() {
