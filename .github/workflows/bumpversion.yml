@@ -37,8 +37,17 @@ jobs:
             exit 1
           fi
 
-  release:
+  build_installers:
     needs: calculate_version
+    uses: ./.github/workflows/build-installers.yml
+    with:
+      ref: ${{ github.sha }}
+      release_tag: ${{ needs.calculate_version.outputs.new_tag }}
+
+  release:
+    needs:
+      - calculate_version
+      - build_installers
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -47,6 +56,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - name: Download installers
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+
       - name: Create a GitHub release
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
@@ -54,6 +70,9 @@ jobs:
           commit: ${{ github.sha }}
           name: Release ${{ needs.calculate_version.outputs.new_tag }}
           bodyFile: body.md
+          artifacts: installers/*
+          artifactErrorsFailBuild: true
+          immutableCreate: true
           generateReleaseNotes: true
           generateReleaseNotesPreviousTag: ${{ needs.calculate_version.outputs.previous_tag }}
           makeLatest: true

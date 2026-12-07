@@ -1,0 +1,98 @@
+name: Build desktop installers
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to package
+        required: true
+        type: string
+      release_tag:
+        description: GitHub release tag used to set the installer version
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.package }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
+            bundle: nsis
+            file: "*-setup.exe"
+          - package: macos-universal
+            runner: macos-15
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin x86_64-apple-darwin
+            bundle: dmg
+            file: "*.dmg"
+          - package: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            rust_targets: x86_64-unknown-linux-gnu
+            bundle: appimage
+            file: "*.AppImage"
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install Linux packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libdbus-1-dev librsvg2-dev libxdo-dev libssl-dev patchelf xdg-utils libfuse2
+
+      - name: Set up Rust stable
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.rust_targets }}
+
+      - run: npm ci
+
+      - name: Build installer
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          config_args=()
+          if [[ -n "$RELEASE_TAG" ]]; then
+            # Native installer metadata uses the numeric version for both RCs and stable releases.
+            node -e '
+              const [, output, tag] = process.argv;
+              const match = /^v(\d+\.\d+\.\d+)(?:-rc\.\d+)?$/.exec(tag);
+              if (!match) throw new Error("Invalid release tag: " + tag);
+              require("node:fs").writeFileSync(output, JSON.stringify({ version: match[1] }));
+            ' "$RUNNER_TEMP/tauri-release.json" "$RELEASE_TAG"
+            config_args=(--config "$RUNNER_TEMP/tauri-release.json")
+          fi
+          npm run tauri -- build --ci --target ${{ matrix.target }} --bundles ${{ matrix.bundle }} "${config_args[@]}" -- --locked
+
+      - name: Upload installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: installer-${{ matrix.package }}
+          path: src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/${{ matrix.file }}
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true

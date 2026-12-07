@@ -55,7 +55,13 @@ cargo test --manifest-path src-tauri/Cargo.toml --locked
 
 For an explicitly requested major release, put the target major number on its own line in `.github/release-major-version`, such as `1` for `v1.0.0`. Remove that file after the stable release. With no stable tags, versioning starts from `v0.0.0`.
 
-The workflows track the GitHub release tag in `src/version.json`. The npm and Tauri package versions are managed separately. Keep [`AGENTS.md`](AGENTS.md) with the repository's branch and release instructions.
+The workflows track the GitHub release tag in `src/version.json`. Keep [`AGENTS.md`](AGENTS.md) with the repository's branch and release instructions.
+
+### Desktop downloads
+
+Each release and prerelease includes a Windows x64 NSIS `-setup.exe`, a universal macOS `.dmg` for Intel and Apple silicon, and a Linux x64 `.AppImage`. The native installers use the numeric part of the release tag as their version. Windows installers are unsigned, and macOS packages are not notarized.
+
+To build packages without creating a release, run **Build desktop installers** from the repository's **Actions** tab after the workflow is available on the default branch. Download the packages from that run's **Artifacts** section. Manual builds use the Tauri version checked in on the selected branch.
 
 ## Verify version automation changes
 
