@@ -29,6 +29,7 @@ export const keys = {
   snapshots: "switchyard-snapshots-v1",
   notes: "switchyard-notes-v1",
   reopen: "switchyard-reopen-devices-v1",
+  deviceLibrary: "switchyard-device-library-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {

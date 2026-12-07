@@ -16,14 +16,15 @@ To build a desktop package for your current platform, run `npm run tauri build`.
 ## Using the prototype
 
 - **Quick connect** opens a one-time session. Enter a hostname, IP address, or existing OpenSSH config alias.
-- **Add device** saves a named profile. Use `/` between folder names, for example `Lab / Switches`, and expand or collapse folders in the sidebar. Search by name, folder, address, or username. Click a saved device to open a session. Use its pencil button to edit or remove the profile.
-- **Manage devices** beside the device list can open selected profiles or change their folder, username, and port together. The edit dialog applies only the fields you select.
+- **Add device** saves a named profile. Use `/` between folder names, for example `Lab / Switches`, or use **New folder** and **New subfolder**. A folder's action button can connect every device in it and its subfolders, add a device there, rename the folder, or remove an empty folder.
+- Search by device name, folder, host, or username. End the search with `/` to match folders only and show their contents, for example `switch/`. Use **Refresh** to reload saved profiles. Choose **Alphabetical**, **Natural order**, or **Manual order**. In manual mode the arrow buttons reorder siblings. Folder expansion and manual ordering are remembered locally.
+- **Manage devices** can select individual profiles or all visible profiles in a folder, then open them or change their folder, username, and port together. The edit dialog applies only the fields you select.
 - Open multiple tabs and switch between them. Disconnect to keep the terminal output on screen, or close the tab. Reconnect starts a fresh terminal.
 
 Leave **Username** and **Port** blank to use OpenSSH defaults or values defined in your SSH config. An existing config alias can supply an identity file or jump host. The app prompts for unknown host keys in the terminal. Compare the displayed fingerprint with a trusted copy before accepting. Manual connections prompt for passwords and key passphrases in the terminal.
 
 - **SFTP** opens from a device's transfer icon or the protocol selector in Quick connect. It uses the system `sftp` client and opens a separate connection.
-- **Layout** tiles terminals in columns or rows. **Sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
+- **Layout** tiles terminals in columns or rows. **Active sessions** filters open tabs and supports batch disconnect or close. Save snapshots from this panel to open the same sessions and layout later.
 - **Tools** opens local shells and serial consoles, searches and highlights terminal text, records raw session logs, exports selected text or scrollback, and opens a scratchpad. Use `Ctrl+Shift+F` on Linux or Windows and `Cmd+F` on macOS to search. Multiline clipboard paste is reviewed in a dialog before it reaches the terminal.
 - **Terminal preferences** in the device editor or Quick connect can override the app's color scheme, font size, cursor, and scrollback. Set rows or columns to keep that dimension fixed when resizing. The SSH terminal type sets the remote `TERM` value while the app continues to use xterm.js.
 - **Terminal settings** can reconnect to saved SSH and SFTP device tabs on startup. This is off by default. Temporary destinations, serial consoles, and local shells are left closed.
