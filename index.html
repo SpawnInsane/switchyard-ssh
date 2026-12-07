@@ -17,8 +17,8 @@
           </div>
         </div>
 
-        <div class="library-toolbar">
-          <h2>Devices</h2>
+        <div class="library-toolbar" id="session-library-toolbar">
+          <h2>Session Manager</h2>
           <div class="inline-controls">
             <button type="button" class="icon-button" id="manage-devices" title="Manage devices" aria-label="Manage devices" data-icon="list"></button>
             <button type="button" class="icon-button" id="add-device-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
@@ -240,9 +240,12 @@
       <div class="dialog-fields folder-action-buttons">
         <button type="button" class="button primary" id="connect-device-folder">Connect all</button>
         <button type="button" class="button secondary" id="add-device-in-folder">Add device here</button>
-        <button type="button" class="button secondary" id="add-device-subfolder">New subfolder</button>
+        <button type="button" class="button secondary" id="add-device-subfolder">New folder</button>
         <button type="button" class="button secondary" id="rename-device-folder">Rename folder</button>
-        <button type="button" class="button secondary" id="remove-device-folder">Remove empty folder</button>
+        <button type="button" class="button secondary" id="move-device-folder">Move folder…</button>
+        <button type="button" class="button secondary" id="cut-device-folder">Cut folder</button>
+        <button type="button" class="button secondary" id="paste-device-folder">Paste folder</button>
+        <button type="button" class="button danger" id="remove-device-folder">Delete folder…</button>
         <p class="form-error" id="device-folder-actions-error" role="alert" hidden></p>
       </div>
     </dialog>
@@ -250,7 +253,8 @@
       <form id="device-folder-form">
         <header class="dialog-header"><h2 id="device-folder-title">New folder</h2></header>
         <div class="dialog-fields">
-          <label>Folder name<input id="device-folder-name" maxlength="60" required autocomplete="off"></label>
+          <label id="device-folder-name-field">Folder name<input id="device-folder-name" maxlength="60" required autocomplete="off"></label>
+          <label id="device-folder-parent-field" hidden>Destination<select id="device-folder-parent"></select></label>
           <p class="form-error" id="device-folder-error" role="alert" hidden></p>
         </div>
         <footer class="dialog-footer"><div class="dialog-actions">
@@ -258,6 +262,17 @@
           <button type="submit" class="button primary" id="save-device-folder">Save folder</button>
         </div></footer>
       </form>
+    </dialog>
+    <dialog id="delete-folder-dialog" aria-labelledby="delete-folder-title">
+      <header class="dialog-header"><h2 id="delete-folder-title">Delete folder</h2></header>
+      <div class="dialog-fields">
+        <p id="delete-folder-description"></p>
+        <p class="form-error" id="delete-folder-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-delete-folder" autofocus>Cancel</button>
+        <button type="button" class="button danger" id="confirm-delete-folder">Delete folder</button>
+      </div></footer>
     </dialog>
     <dialog id="session-manager" aria-labelledby="session-manager-title">
       <header class="dialog-header">

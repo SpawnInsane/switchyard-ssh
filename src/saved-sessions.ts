@@ -10,6 +10,7 @@ interface SavedSessionActions {
   list(): Profile[];
   refresh(): Promise<void>;
   renameFolder(from: string, to: string): Promise<void>;
+  deleteFolder(path: string, ids: string[]): Promise<void>;
   addDevice(group: string): void;
   connect(profiles: Profile[]): void;
   renderDevice(profile: Profile): HTMLElement;
@@ -26,6 +27,14 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   const formDialog = get<HTMLDialogElement>("device-folder-dialog");
   const form = get<HTMLFormElement>("device-folder-form");
   const name = get<HTMLInputElement>("device-folder-name");
+  const destination = get<HTMLSelectElement>("device-folder-parent");
+  const rename = get<HTMLButtonElement>("rename-device-folder");
+  const move = get<HTMLButtonElement>("move-device-folder");
+  const cut = get<HTMLButtonElement>("cut-device-folder");
+  const paste = get<HTMLButtonElement>("paste-device-folder");
+  const deleteDialog = get<HTMLDialogElement>("delete-folder-dialog");
+  const deleteError = get("delete-folder-error");
+  const confirmDelete = get<HTMLButtonElement>("confirm-delete-folder");
   const save = get<HTMLButtonElement>("save-device-folder");
   const formError = get("device-folder-error");
   const menuError = get("device-folder-actions-error");
@@ -39,6 +48,17 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   let menuPath = "";
   let parentPath = "";
   let renamePath = "";
+  let moving = false;
+  let cutPath = "";
+  let deletion: { path: string; ids: string[] } | null = null;
+
+  function parentOf(path: string) {
+    return folderPath(path).slice(0, -1).join("/");
+  }
+
+  function rememberFolder(path: string) {
+    if (path && !state.folders.includes(path)) state.folders.push(path);
+  }
 
   function persist() {
     state.collapsed = [...collapsed];
@@ -138,6 +158,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
         toggle.className = "folder-toggle";
         toggle.type = "button";
         toggle.title = child.path;
+        toggle.classList.toggle("folder-cut", child.path === cutPath);
         const arrow = document.createElement("span");
         arrow.className = "folder-arrow";
         arrow.innerHTML = icon("chevron");
@@ -156,7 +177,17 @@ export function bindSavedSessions(actions: SavedSessionActions) {
           }
         });
         const options = button("more", `Actions for ${child.path}`);
-        options.addEventListener("click", () => openMenu(child.path));
+        options.setAttribute("aria-haspopup", "dialog");
+        options.addEventListener("click", () => {
+          const anchor = options.getBoundingClientRect();
+          openMenu(child.path, anchor.left, anchor.bottom);
+        });
+        header.addEventListener("contextmenu", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          const anchor = header.getBoundingClientRect();
+          openMenu(child.path, event.clientX || anchor.left, event.clientY || anchor.bottom);
+        });
         header.append(toggle);
         if (reordering && folders.length > 1) header.append(reorderControls(folderIDs, index, folder.path, child.name));
         header.append(options);
@@ -169,32 +200,57 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     renderContents(root, listing);
   }
 
-  function openMenu(path: string) {
+  function openMenu(path: string, x: number, y: number) {
     const folder = findFolder(path);
-    if (!folder) return;
+    if (!folder || menu.open) return;
     menuPath = path;
-    get("device-folder-actions-title").textContent = folder.name;
-    const count = devicesIn(folder).length;
+    get("device-folder-actions-title").textContent = path || "Session Manager";
+    const count = path ? devicesIn(folder).length : 0;
     connect.textContent = count ? `Connect all (${count})` : "Connect all";
     connect.disabled = count === 0;
-    remove.disabled = count > 0 || folder.folders.size > 0;
+    connect.hidden = rename.hidden = move.hidden = cut.hidden = remove.hidden = !path;
+    paste.hidden = !cutPath;
+    paste.disabled = !cutPath || withinFolder(path, cutPath) || parentOf(cutPath) === path;
     showError(menuError);
     menu.showModal();
+    const { width, height } = menu.getBoundingClientRect();
+    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
   }
 
-  function openForm(parent: string, current = "") {
+  function openForm(parent: string, current = "", moveFolder = false) {
     parentPath = parent;
     renamePath = current;
+    moving = moveFolder;
     name.value = folderPath(current).at(-1) ?? "";
-    get("device-folder-title").textContent = current ? "Rename folder" : "New folder";
+    name.required = !moving;
+    get("device-folder-name-field").hidden = moving;
+    get("device-folder-parent-field").hidden = !moving;
+    get("device-folder-title").textContent = moving ? `Move ${current}` : current ? "Rename folder" : "New folder";
+    save.textContent = moving ? "Move folder" : "Save folder";
+    if (moving) {
+      destination.replaceChildren(new Option("Session Manager (top level)", ""));
+      function addDestinations(folder: DeviceFolder) {
+        for (const child of folder.folders.values()) {
+          if (withinFolder(child.path, current)) continue;
+          destination.add(new Option(child.path, child.path));
+          addDestinations(child);
+        }
+      }
+      addDestinations(tree(""));
+      destination.value = parent;
+    }
     showError(formError);
     formDialog.showModal();
-    name.select();
+    if (moving) destination.focus();
+    else name.select();
   }
 
   function renameMetadata(from: string, to: string) {
     const remap = (path: string) => withinFolder(path, from) ? to + path.slice(from.length) : path;
     state.folders = state.folders.map(remap);
+    rememberFolder(parentOf(from));
+    rememberFolder(to);
     const paths = [...collapsed].map(remap);
     collapsed.clear();
     for (const path of paths) collapsed.add(path);
@@ -202,7 +258,28 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       `/${remap(key.slice(1))}`,
       entries.map((entry) => entry.startsWith("folder:") ? `folder:${remap(entry.slice(7))}` : entry),
     ]));
+    const fromParent = `/${parentOf(from)}`;
+    const toParent = `/${parentOf(to)}`;
+    if (fromParent !== toParent) {
+      const key = `folder:${to}`;
+      state.order[fromParent] = (state.order[fromParent] ?? []).filter((entry) => entry !== key);
+      state.order[toParent] = [...(state.order[toParent] ?? []).filter((entry) => entry !== key), key];
+    }
   }
+
+  function rootMenu(event: MouseEvent) {
+    if ((event.target as HTMLElement).closest(".device, button")) return;
+    event.preventDefault();
+    openMenu("", event.clientX, event.clientY);
+  }
+
+  listing.addEventListener("contextmenu", rootMenu);
+  get("session-library-toolbar").addEventListener("contextmenu", rootMenu);
+  menu.addEventListener("click", (event) => {
+    if (event.target !== menu) return;
+    const { left, right, top, bottom } = menu.getBoundingClientRect();
+    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) menu.close();
+  });
 
   sorting.value = state.sort;
   sorting.addEventListener("change", () => {
@@ -238,21 +315,67 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     menu.close();
     openForm(menuPath);
   });
-  get("rename-device-folder").addEventListener("click", () => {
+  rename.addEventListener("click", () => {
     menu.close();
-    openForm(folderPath(menuPath).slice(0, -1).join("/"), menuPath);
+    openForm(parentOf(menuPath), menuPath);
+  });
+  move.addEventListener("click", () => {
+    menu.close();
+    openForm(parentOf(menuPath), menuPath, true);
+  });
+  cut.addEventListener("click", () => {
+    cutPath = menuPath;
+    menu.close();
+    render();
+    search.focus();
+  });
+  paste.addEventListener("click", () => {
+    menu.close();
+    if (cutPath && findFolder(cutPath)) openForm(menuPath, cutPath, true);
   });
   remove.addEventListener("click", () => {
     const folder = findFolder(menuPath);
-    if (!folder || folder.devices.length || folder.folders.size) return;
-    state.folders = state.folders.filter((path) => path !== menuPath);
-    collapsed.delete(menuPath);
-    delete state.order[`/${menuPath}`];
-    const parent = `/${folderPath(menuPath).slice(0, -1).join("/")}`;
-    state.order[parent] = (state.order[parent] ?? []).filter((entry) => entry !== `folder:${menuPath}`);
-    persist();
+    if (!folder || !menuPath) return;
+    const ids = devicesIn(folder).map(({ id }) => id);
+    deletion = { path: menuPath, ids };
+    const count = ids.length;
+    const contents = count ? ` and its ${count} saved ${count === 1 ? "device" : "devices"}` : "";
+    get("delete-folder-description").textContent = `Delete “${menuPath}”, including any subfolders${contents}?`;
+    showError(deleteError);
     menu.close();
-    render();
+    deleteDialog.showModal();
+  });
+  deleteDialog.addEventListener("cancel", (event) => {
+    if (confirmDelete.disabled) event.preventDefault();
+  });
+  get("cancel-delete-folder").addEventListener("click", () => {
+    if (!confirmDelete.disabled) deleteDialog.close();
+  });
+  confirmDelete.addEventListener("click", async () => {
+    if (!deletion || confirmDelete.disabled) return;
+    const { path, ids } = deletion;
+    confirmDelete.disabled = true;
+    showError(deleteError);
+    try {
+      await actions.deleteFolder(path, ids);
+      const kept = (entry: string) => !withinFolder(entry, path);
+      state.folders = state.folders.filter(kept);
+      rememberFolder(parentOf(path));
+      for (const entry of collapsed) if (!kept(entry)) collapsed.delete(entry);
+      for (const [key, entries] of Object.entries(state.order)) {
+        if (!kept(key.slice(1))) delete state.order[key];
+        else state.order[key] = entries.filter((entry) => !entry.startsWith("folder:") || kept(entry.slice(7)));
+      }
+      if (cutPath && !kept(cutPath)) cutPath = "";
+      persist();
+      deleteDialog.close();
+      render();
+      search.focus();
+    } catch (error) {
+      showError(deleteError, error);
+    } finally {
+      confirmDelete.disabled = false;
+    }
   });
 
   formDialog.addEventListener("cancel", (event) => {
@@ -264,8 +387,9 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     if (save.disabled) return;
+    const parent = moving ? destination.value : parentPath;
     const label = name.value.trim();
-    const path = parentPath ? `${parentPath}/${label}` : label;
+    const path = parent ? `${parent}/${label}` : label;
     if (!label || /[/\p{Cc}]/u.test(label) || [...path].length > 60) {
       showError(formError, "Enter a name without slashes or control characters. The full path can be up to 60 characters.");
       return;
@@ -274,8 +398,17 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       formDialog.close();
       return;
     }
+    if (renamePath && withinFolder(parent, renamePath)) {
+      showError(formError, "Choose a destination outside this folder.");
+      return;
+    }
     if (findFolder(path)) {
       showError(formError, "A folder already exists at that path.");
+      return;
+    }
+    if (renamePath && [...state.folders, ...actions.list().map(({ group }) => folderPath(group).join("/"))]
+      .some((entry) => withinFolder(entry, renamePath) && [...(path + entry.slice(renamePath.length))].length > 60)) {
+      showError(formError, "This destination makes a subfolder path longer than 60 characters.");
       return;
     }
     save.disabled = true;
@@ -284,16 +417,18 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       if (renamePath) {
         await actions.renameFolder(renamePath, path);
         renameMetadata(renamePath, path);
+        if (cutPath && withinFolder(cutPath, renamePath)) cutPath = "";
       } else {
-        state.folders.push(path);
+        rememberFolder(path);
       }
-      for (const part of folderPath(parentPath).map((_, index, parts) => parts.slice(0, index + 1).join("/"))) {
+      for (const part of folderPath(parent).map((_, index, parts) => parts.slice(0, index + 1).join("/"))) {
         collapsed.delete(part);
       }
       persist();
       search.value = "";
       formDialog.close();
       render();
+      search.focus();
     } catch (error) {
       showError(formError, error);
     } finally {

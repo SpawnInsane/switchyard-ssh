@@ -1262,6 +1262,7 @@ const savedSessions = bindSavedSessions({
   list: () => profiles,
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),
+  deleteFolder: async (path, ids) => setProfiles(await desktop.deleteProfileFolder(path, ids)),
   addDevice: (group) => showDialog("device", null, group),
   connect: connectProfiles,
   renderDevice,

@@ -14,6 +14,7 @@ Switchyard SSH is a local Tauri desktop app. Its frontend invokes a Rust backend
 - Store saved passwords in the operating system credential store. Device exports should omit passwords and local vault references. Selected-device exports omit usernames, identity and certificate paths, and jump hosts by default. Connection defaults must omit vault references and destination hosts. Keep passwords out of application logs and error messages. Raw session logs can contain sensitive text echoed by the remote host.
 - Keep destination and profile data separate from command options. Imported commands and remote terminal output should never trigger local execution on their own. Commands sent from the library should go to the session selected by the operator.
 - Limit file writes to destinations the operator selected or to application-managed storage. Keep app-configured forwards bound to loopback. OpenSSH configuration can supply additional forwarding rules.
+- Folder deletion requires confirmation and is limited to the selected folder and its descendants. Check the confirmed set of saved-device IDs against current storage before deleting any profiles.
 
 Report issues that could expose credentials, bypass host verification, execute commands without authorization, redirect input to the wrong session, write outside an intended path, or compromise release artifacts. Include the attacker-controlled input, required user interaction, and affected assets when describing impact.
 

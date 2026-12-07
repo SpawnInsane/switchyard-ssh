@@ -140,12 +140,31 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
   return next;
 }
 
+const normalizedFolder = (value: string) => value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+
+export async function deleteProfileFolder(path: string, expectedIds: string[]): Promise<Profile[]> {
+  if (isTauri()) return invoke("delete_profile_folder", { path, expectedIds });
+  const folder = normalizedFolder(path);
+  if (!folder) throw new Error("Choose a folder to delete.");
+  const profiles = await listProfiles();
+  const matching = profiles.filter(({ group }) => {
+    const current = normalizedFolder(group);
+    return current === folder || current.startsWith(`${folder}/`);
+  });
+  const ids = new Set(expectedIds);
+  if (matching.length !== ids.size || matching.some(({ id }) => !ids.has(id))) {
+    throw new Error("Folder contents changed. Review the folder and try again.");
+  }
+  const next = profiles.filter(({ id }) => !ids.has(id));
+  localStorage.setItem(previewKey, JSON.stringify(next));
+  return next;
+}
+
 export async function renameProfileFolder(from: string, to: string): Promise<Profile[]> {
   if (isTauri()) return invoke("rename_profile_folder", { from, to });
-  const normalize = (value: string) => value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
   const profiles = await listProfiles();
   const next = profiles.map((profile) => {
-    const path = normalize(profile.group);
+    const path = normalizedFolder(profile.group);
     if (path === to || path.startsWith(`${to}/`)) throw new Error("A folder already exists at the destination.");
     if (path !== from && !path.startsWith(`${from}/`)) return profile;
     const group = to + path.slice(from.length);

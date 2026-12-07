@@ -241,6 +241,45 @@ fn rename_folder(store: &Profiles, from: &str, to: &str) -> Result<Vec<Profile>,
 }
 
 #[tauri::command]
+pub fn delete_profile_folder(
+    store: tauri::State<'_, Profiles>,
+    path: String,
+    expected_ids: Vec<Uuid>,
+) -> Result<Vec<Profile>, String> {
+    delete_folder(&store, &path, expected_ids)
+}
+
+fn delete_folder(
+    store: &Profiles,
+    path: &str,
+    expected_ids: Vec<Uuid>,
+) -> Result<Vec<Profile>, String> {
+    let path = folder_key(path);
+    if path.is_empty() {
+        return Err("Choose a folder to delete.".into());
+    }
+    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
+    let prefix = format!("{path}/");
+    let profiles = store.read()?;
+    let (matching, remaining): (Vec<_>, Vec<_>) = profiles.into_iter().partition(|profile| {
+        let group = folder_key(&profile.fields.group);
+        group == path || group.starts_with(&prefix)
+    });
+    let expected: HashSet<_> = expected_ids.into_iter().collect();
+    if matching.len() != expected.len()
+        || matching
+            .iter()
+            .any(|profile| !expected.contains(&profile.id))
+    {
+        return Err("Folder contents changed. Review the folder and try again.".into());
+    }
+    if !matching.is_empty() {
+        store.write(&remaining)?;
+    }
+    Ok(remaining)
+}
+
+#[tauri::command]
 pub fn save_profile(
     store: tauri::State<'_, Profiles>,
     id: Option<Uuid>,
@@ -319,7 +358,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_rename_preserves_profile_ids_and_leaves_storage_unchanged_on_conflict() {
+    fn folder_changes_preserve_profile_ids_and_check_delete_scope() {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let sample = |name: &str, group: &str| {
@@ -351,6 +390,27 @@ mod tests {
             assert_eq!(before.id, after.id);
             assert_eq!(after.fields.endpoint.port, Some(2222));
         }
+
+        let moved = rename_folder(&store, "Sites", "Network/Sites").unwrap();
+        assert_eq!(moved[1].fields.group, "Network/Sites/Routers");
+        assert_eq!(moved[1].id, profiles[1].id);
+        assert!(delete_folder(&store, "/", vec![]).is_err());
+        assert!(delete_folder(&store, "Network / Sites", vec![profiles[0].id]).is_err());
+        assert_eq!(store.read().unwrap().len(), 4);
+        let remaining = delete_folder(
+            &store,
+            " Network / Sites ",
+            vec![profiles[0].id, profiles[1].id],
+        )
+        .unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|profile| profile.id)
+                .collect::<Vec<_>>(),
+            vec![profiles[2].id, profiles[3].id]
+        );
+        assert_eq!(store.read().unwrap().len(), 2);
     }
 
     #[test]
