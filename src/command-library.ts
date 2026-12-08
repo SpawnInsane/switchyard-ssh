@@ -1,3 +1,4 @@
+import { bindContextMenu, openContextMenu } from "./context-menu";
 import { readStored } from "./workspace";
 import { saveText } from "./desktop";
 
@@ -30,7 +31,12 @@ function readBackup(text: string): Omit<SavedCommand, "id">[] {
   });
 }
 
-export function bindCommandLibrary(review: (name: string, body: string) => void, canReview: () => boolean) {
+export interface CommandTarget {
+  ready(): boolean;
+  review(name: string, body: string): void;
+}
+
+export function bindCommandLibrary(defaultTarget: () => CommandTarget | null) {
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const library = get<HTMLDialogElement>("commands-dialog");
   const editor = get<HTMLDialogElement>("command-editor");
@@ -43,6 +49,8 @@ export function bindCommandLibrary(review: (name: string, body: string) => void,
   let saved = readStored<SavedCommand[]>(key, []);
   let editing: SavedCommand | null = null;
   let removing: SavedCommand | null = null;
+  let target: CommandTarget | null = null;
+  const report = (error: unknown) => { hint.textContent = error instanceof Error ? error.message : String(error); };
 
   function write(next: SavedCommand[]) {
     localStorage.setItem(key, JSON.stringify(next));
@@ -58,14 +66,15 @@ export function bindCommandLibrary(review: (name: string, body: string) => void,
     return result;
   }
 
-  function showEditor(command: SavedCommand | null) {
-    editing = command;
+  function showEditor(command: SavedCommand | null, duplicate = false) {
+    editing = duplicate ? null : command;
     form.reset();
     error.hidden = true;
-    get("command-editor-title").textContent = command ? "Edit command" : "New command";
+    get("command-editor-title").textContent = duplicate ? "Duplicate command" : command ? "Edit command" : "New command";
     if (command) {
       for (const name of ["name", "folder", "body"] as const) {
-        (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement).value = command[name];
+        (form.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement).value =
+          duplicate && name === "name" ? `${command.name.slice(0, 73)} (copy)` : command[name];
       }
     }
     editor.showModal();
@@ -86,20 +95,31 @@ export function bindCommandLibrary(review: (name: string, body: string) => void,
       folder.textContent = command.folder;
       const actions = document.createElement("div");
       actions.className = "inline-controls";
-      const preview = button("Review", () => {
-        if (!canReview()) {
+      const review = () => {
+        if (!target?.ready()) {
           hint.textContent = "Open a terminal session to review a saved command.";
           return;
         }
         library.close();
-        review(command.name, command.body);
-      });
-      const edit = button("Edit", () => showEditor(command));
-      const remove = button("Remove", () => {
+        target.review(command.name, command.body);
+      };
+      const editCommand = () => showEditor(command);
+      const removeCommand = () => {
         removing = command;
         get("remove-command-name").textContent = command.name;
         removal.showModal();
-      });
+      };
+      const preview = button("Review", review);
+      const edit = button("Edit", editCommand);
+      const remove = button("Remove", removeCommand);
+      bindContextMenu(row, preview, (event, anchor) => openContextMenu(event, anchor, command.name, [
+        [{ label: "Review command…", disabled: !target?.ready(), run: review }],
+        [
+          { label: "Edit command…", run: editCommand },
+          { label: "Duplicate command…", run: () => showEditor(command, true) },
+          { label: "Remove command…", run: removeCommand },
+        ],
+      ], report));
       preview.setAttribute("aria-label", `Review ${command.name}`);
       edit.setAttribute("aria-label", `Edit ${command.name}`);
       remove.setAttribute("aria-label", `Remove ${command.name}`);
@@ -110,13 +130,22 @@ export function bindCommandLibrary(review: (name: string, body: string) => void,
     if (!visible.length) list.textContent = needle ? "No matching commands." : "No saved commands yet.";
   }
 
-  get("command-library").addEventListener("click", () => {
+  function open(session = defaultTarget()) {
+    target = session;
     filter.value = "";
     hint.textContent = "";
     render();
     library.showModal();
     filter.focus();
-  });
+  }
+  get("command-library").addEventListener("click", () => open());
+  bindContextMenu(list, get("new-command"), (event, anchor) => openContextMenu(event, anchor, "Command library", [
+    [{ label: "New command…", run: () => showEditor(null) }],
+    [
+      { label: "Import commands…", run: () => get("import-commands").click() },
+      { label: "Export commands…", run: () => get("export-commands").click() },
+    ],
+  ], report));
   filter.addEventListener("input", render);
   get("new-command").addEventListener("click", () => showEditor(null));
   form.addEventListener("submit", (event) => {
@@ -190,4 +219,5 @@ export function bindCommandLibrary(review: (name: string, body: string) => void,
       hint.textContent = failure instanceof Error ? failure.message : String(failure);
     }
   });
+  return { open };
 }

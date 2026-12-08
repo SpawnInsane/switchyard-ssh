@@ -111,6 +111,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
   const exportButton = get<HTMLButtonElement>("export-selected-devices");
   const redact = get<HTMLInputElement>("redact-selected-devices");
   let exporting = false;
+  let editIds: string[] = [];
   const editDescription = get<HTMLInputElement>("bulk-edit-description");
   const description = form.elements.namedItem("description") as HTMLInputElement;
   const editGroup = get<HTMLInputElement>("bulk-edit-group");
@@ -238,15 +239,18 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     }
     render();
   });
-  edit.addEventListener("click", () => {
+  function editProfiles(profiles: Profile[]) {
+    if (bulk.open || !profiles.length) return;
+    editIds = profiles.map(({ id }) => id);
     form.reset();
     setError(bulkError);
-    const count = selection().length;
+    const count = editIds.length;
     get("bulk-device-count").textContent = `Apply these changes to ${count} selected ${count === 1 ? "device" : "devices"}.`;
     reflectEdits();
     bulk.showModal();
     editGroup.focus();
-  });
+  }
+  edit.addEventListener("click", () => editProfiles(selection()));
   open.addEventListener("click", () => {
     try {
       actions.connect(selection());
@@ -297,7 +301,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     form.inert = true;
     setError(bulkError);
     try {
-      actions.set(await updateProfiles(selection().map(({ id }) => id), changes));
+      actions.set(await updateProfiles(editIds, changes));
       render();
       bulk.close();
     } catch (error) {
@@ -308,4 +312,5 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
       reflectEdits();
     }
   });
+  return { editProfiles };
 }
