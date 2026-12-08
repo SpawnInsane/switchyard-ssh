@@ -1,3 +1,4 @@
+import { bindContextMenu, openContextMenu, type ContextAction } from "./context-menu";
 import {
   deviceFolders, devicesIn, folderPath, orderedEntries, withinFolder,
   type DeviceFolder, type DeviceLibraryState, type DeviceSort,
@@ -13,7 +14,10 @@ interface SavedSessionActions {
   moveEntries(folders: string[], ids: string[], destination: string): Promise<void>;
   deleteFolder(path: string, ids: string[]): Promise<void>;
   addDevice(group: string): void;
-  connect(profiles: Profile[]): void;
+  connect(profiles: Profile[], kind?: "ssh" | "sftp"): void;
+  editProfiles(profiles: Profile[]): void;
+  removeProfile(profile: Profile): void;
+  exportProfiles(profiles: Profile[]): Promise<void>;
   renderDevice(profile: Profile): HTMLElement;
   error(): string;
 }
@@ -36,32 +40,24 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   const search = get<HTMLInputElement>("device-search");
   const sorting = get<HTMLSelectElement>("device-sort");
   const refresh = get<HTMLButtonElement>("refresh-devices");
-  const menu = get<HTMLDialogElement>("device-folder-actions");
   const formDialog = get<HTMLDialogElement>("device-folder-dialog");
   const form = get<HTMLFormElement>("device-folder-form");
   const name = get<HTMLInputElement>("device-folder-name");
   const destination = get<HTMLSelectElement>("device-folder-parent");
-  const rename = get<HTMLButtonElement>("rename-device-folder");
-  const move = get<HTMLButtonElement>("move-device-folder");
-  const cut = get<HTMLButtonElement>("cut-device-folder");
-  const paste = get<HTMLButtonElement>("paste-device-folder");
   const deleteDialog = get<HTMLDialogElement>("delete-folder-dialog");
   const deleteError = get("delete-folder-error");
   const confirmDelete = get<HTMLButtonElement>("confirm-delete-folder");
   const save = get<HTMLButtonElement>("save-device-folder");
   const formError = get("device-folder-error");
-  const menuError = get("device-folder-actions-error");
-  const connect = get<HTMLButtonElement>("connect-device-folder");
-  const remove = get<HTMLButtonElement>("remove-device-folder");
 
   const state = readStored<DeviceLibraryState>(keys.deviceLibrary, {
     folders: [], collapsed: [], sort: "alphabetical", order: {},
   });
   const collapsed = new Set(state.collapsed);
-  let menuPath = "";
   let parentPath = "";
   let renamePath = "";
   let moving = false;
+  let movingSelection: SessionEntry[] = [];
   let cutPath = "";
   let deletion: { path: string; ids: string[] } | null = null;
   const entries = new Map<string, SessionEntry>();
@@ -380,6 +376,9 @@ export function bindSavedSessions(actions: SavedSessionActions) {
             showError(moveError, error);
           }
         });
+        bindContextMenu(row, button, (event, anchor) => {
+          showEntryMenu(event, anchor, entries.get(deviceIDs[index])!, profile);
+        });
         if (reordering && devices.length > 1) row.append(reorderControls(deviceIDs, index, folder.path, profile.name));
         container.append(row);
       }
@@ -414,17 +413,10 @@ export function bindSavedSessions(actions: SavedSessionActions) {
         };
         bindEntry({ key: folderIDs[index], parent: folder.path, path: child.path, row: header, button: toggle }, toggleFolder);
         const options = button("more", `Actions for ${child.path}`);
-        options.setAttribute("aria-haspopup", "dialog");
-        options.addEventListener("click", () => {
-          const anchor = options.getBoundingClientRect();
-          openMenu(child.path, anchor.left, anchor.bottom);
-        });
-        header.addEventListener("contextmenu", (event) => {
-          event.preventDefault();
-          event.stopPropagation();
-          const anchor = header.getBoundingClientRect();
-          openMenu(child.path, event.clientX || anchor.left, event.clientY || anchor.bottom);
-        });
+        options.setAttribute("aria-haspopup", "menu");
+        const entry = entries.get(folderIDs[index])!;
+        options.addEventListener("click", (event) => showEntryMenu(event, options, entry));
+        bindContextMenu(header, toggle, (event, anchor) => showEntryMenu(event, anchor, entry));
         header.append(toggle);
         if (reordering && folders.length > 1) header.append(reorderControls(folderIDs, index, folder.path, child.name));
         header.append(options);
@@ -438,39 +430,78 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     reflectSelection();
   }
 
-  function openMenu(path: string, x: number, y: number) {
-    const folder = findFolder(path);
-    if (!folder || menu.open) return;
-    menuPath = path;
-    get("device-folder-actions-title").textContent = path || "Session Manager";
-    const count = path ? devicesIn(folder).length : 0;
-    connect.textContent = count ? `Connect all (${count})` : "Connect all";
-    connect.disabled = count === 0;
-    connect.hidden = rename.hidden = move.hidden = cut.hidden = remove.hidden = !path;
-    paste.hidden = !cutPath;
-    paste.disabled = !cutPath || withinFolder(path, cutPath) || parentOf(cutPath) === path;
-    showError(menuError);
-    menu.showModal();
-    const { width, height } = menu.getBoundingClientRect();
-    menu.style.left = `${Math.max(8, Math.min(x, window.innerWidth - width - 8))}px`;
-    menu.style.top = `${Math.max(8, Math.min(y, window.innerHeight - height - 8))}px`;
+  function pasteAction(parent: string): ContextAction[] {
+    if (!cutPath) return [];
+    return [{
+      label: "Paste folder",
+      disabled: withinFolder(parent, cutPath) || parentOf(cutPath) === parent,
+      run: () => {
+        if (!findFolder(cutPath)) throw new Error("The cut folder no longer exists.");
+        openForm(parent, cutPath, true);
+      },
+    }];
   }
 
-  function openForm(parent: string, current = "", moveFolder = false) {
+  function showEntryMenu(event: MouseEvent | KeyboardEvent, trigger: HTMLElement, entry: SessionEntry, profile?: Profile) {
+    if (!selection.has(entry.key)) {
+      selection.clear();
+      selection.add(entry.key);
+      anchor = entry.key;
+      reflectSelection();
+    }
+    const items = visibleEntries().filter(({ key }) => selection.has(key));
+    const ids = new Set(items.filter(({ path }) => !path).map(({ key }) => key.slice(7)));
+    const paths = items.flatMap(({ path }) => path ? [path] : []);
+    const profiles = actions.list().filter(({ id, group }) =>
+      ids.has(id) || paths.some((path) => withinFolder(folderPath(group).join("/"), path)));
+    const single = items.length === 1;
+    const groups: ContextAction[][] = [
+      [
+        { label: profiles.length > 1 ? `Connect ${profiles.length} sessions` : "Connect", disabled: !profiles.length, run: () => actions.connect(profiles) },
+        { label: "Open SFTP", disabled: !profiles.length, run: () => actions.connect(profiles, "sftp") },
+      ],
+      [
+        { label: profiles.length > 1 ? `Edit ${profiles.length} sessions` : "Edit session", disabled: !profiles.length, run: () => actions.editProfiles(profiles) },
+        { label: "Move selection…", run: () => openForm(entry.parent, "", true, items) },
+        { label: "Export selected sessions…", disabled: !profiles.length, run: () => actions.exportProfiles(profiles) },
+      ],
+    ];
+    if (entry.path && single) {
+      const path = entry.path;
+      groups.push([
+        { label: "New session here", run: () => actions.addDevice(path) },
+        { label: "New subfolder", run: () => openForm(path) },
+        { label: "Rename folder…", run: () => openForm(parentOf(path), path) },
+        { label: "Cut folder", run: () => {
+          cutPath = path;
+          render();
+          entries.get(entry.key)?.button.focus();
+        } },
+        ...pasteAction(path),
+        { label: "Delete folder…", run: () => confirmFolderDeletion(path) },
+      ]);
+    }
+    if (profile && single) groups.push([{ label: "Remove saved session…", run: () => actions.removeProfile(profile) }]);
+    openContextMenu(event, trigger, single ? entry.path ?? profile?.name ?? "Saved session" : `${items.length} selected`,
+      groups, (error) => showError(moveError, error));
+  }
+
+  function openForm(parent: string, current = "", moveFolder = false, selectionToMove: SessionEntry[] = []) {
     parentPath = parent;
     renamePath = current;
     moving = moveFolder;
+    movingSelection = selectionToMove;
     name.value = folderPath(current).at(-1) ?? "";
     name.required = !moving;
     get("device-folder-name-field").hidden = moving;
     get("device-folder-parent-field").hidden = !moving;
-    get("device-folder-title").textContent = moving ? `Move ${current}` : current ? "Rename folder" : "New folder";
-    save.textContent = moving ? "Move folder" : "Save folder";
+    get("device-folder-title").textContent = movingSelection.length ? "Move selection" : moving ? `Move ${current}` : current ? "Rename folder" : "New folder";
+    save.textContent = movingSelection.length ? "Move" : moving ? "Move folder" : "Save folder";
     if (moving) {
       destination.replaceChildren(new Option("Session Manager (top level)", ""));
       function addDestinations(folder: DeviceFolder) {
         for (const child of folder.folders.values()) {
-          if (withinFolder(child.path, current)) continue;
+          if ((current && withinFolder(child.path, current)) || movingSelection.some(({ path }) => path && withinFolder(child.path, path))) continue;
           destination.add(new Option(child.path, child.path));
           addDestinations(child);
         }
@@ -511,19 +542,22 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     }
   }
 
-  function rootMenu(event: MouseEvent) {
-    if ((event.target as HTMLElement).closest(".device, button")) return;
-    event.preventDefault();
-    openMenu("", event.clientX, event.clientY);
+  function rootMenu(event: MouseEvent | KeyboardEvent, trigger: HTMLElement) {
+    if ((event.target as HTMLElement).closest(".device, .device-folder-header")) return;
+    openContextMenu(event, trigger, "Session Manager", [
+      [
+        { label: "New session", run: () => actions.addDevice("") },
+        { label: "New folder", run: () => openForm("") },
+        ...pasteAction(""),
+      ],
+      [{ label: "Refresh library", run: actions.refresh }],
+    ], (error) => showError(moveError, error));
   }
 
-  listing.addEventListener("contextmenu", rootMenu);
-  get("session-library-toolbar").addEventListener("contextmenu", rootMenu);
-  menu.addEventListener("click", (event) => {
-    if (event.target !== menu) return;
-    const { left, right, top, bottom } = menu.getBoundingClientRect();
-    if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) menu.close();
-  });
+  const heading = toolbar.querySelector("h2")!;
+  heading.tabIndex = 0;
+  bindContextMenu(listing, heading, rootMenu);
+  bindContextMenu(toolbar, heading, rootMenu);
 
   sorting.value = state.sort;
   sorting.addEventListener("change", () => {
@@ -551,54 +585,17 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     }
   });
   get("add-device-folder").addEventListener("click", () => openForm(""));
-  connect.addEventListener("click", () => {
-    const folder = findFolder(menuPath);
-    if (!folder) return;
-    try {
-      actions.connect(devicesIn(folder));
-      menu.close();
-    } catch (error) {
-      showError(menuError, error);
-    }
-  });
-  get("add-device-in-folder").addEventListener("click", () => {
-    menu.close();
-    actions.addDevice(menuPath);
-  });
-  get("add-device-subfolder").addEventListener("click", () => {
-    menu.close();
-    openForm(menuPath);
-  });
-  rename.addEventListener("click", () => {
-    menu.close();
-    openForm(parentOf(menuPath), menuPath);
-  });
-  move.addEventListener("click", () => {
-    menu.close();
-    openForm(parentOf(menuPath), menuPath, true);
-  });
-  cut.addEventListener("click", () => {
-    cutPath = menuPath;
-    menu.close();
-    render();
-    search.focus();
-  });
-  paste.addEventListener("click", () => {
-    menu.close();
-    if (cutPath && findFolder(cutPath)) openForm(menuPath, cutPath, true);
-  });
-  remove.addEventListener("click", () => {
-    const folder = findFolder(menuPath);
-    if (!folder || !menuPath) return;
+  function confirmFolderDeletion(path: string) {
+    const folder = findFolder(path);
+    if (!folder || !path) return;
     const ids = devicesIn(folder).map(({ id }) => id);
-    deletion = { path: menuPath, ids };
+    deletion = { path, ids };
     const count = ids.length;
     const contents = count ? ` and its ${count} saved ${count === 1 ? "device" : "devices"}` : "";
-    get("delete-folder-description").textContent = `Delete “${menuPath}”, including any subfolders${contents}?`;
+    get("delete-folder-description").textContent = `Delete “${path}”, including any subfolders${contents}?`;
     showError(deleteError);
-    menu.close();
     deleteDialog.showModal();
-  });
+  }
   deleteDialog.addEventListener("cancel", (event) => {
     if (confirmDelete.disabled) event.preventDefault();
   });
@@ -648,6 +645,22 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     event.preventDefault();
     if (save.disabled) return;
     const parent = moving ? destination.value : parentPath;
+    if (movingSelection.length) {
+      save.disabled = true;
+      showError(formError);
+      try {
+        await moveDrop(movingSelection, parent);
+        persist();
+        formDialog.close();
+        render();
+        search.focus();
+      } catch (error) {
+        showError(formError, error);
+      } finally {
+        save.disabled = false;
+      }
+      return;
+    }
     const label = name.value.trim();
     const path = parent ? `${parent}/${label}` : label;
     if (!label || /[/\p{Cc}]/u.test(label) || [...path].length > 60) {

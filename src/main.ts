@@ -8,7 +8,8 @@ import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
 import { bindSavedSessions } from "./saved-sessions";
-import { bindCommandLibrary } from "./command-library";
+import { bindCommandLibrary, type CommandTarget } from "./command-library";
+import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { bindCredentialVault } from "./credential-vault";
 import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
@@ -59,6 +60,7 @@ let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 type SessionState = "starting" | "open" | "stopping" | "ended";
 interface Session extends SessionDescriptor {
   pane: HTMLElement;
+  originalName: string;
   terminal: Terminal;
   fit: FitAddon;
   find: SearchAddon;
@@ -150,10 +152,10 @@ async function refreshDevices() {
   }
 }
 
-function connectProfiles(devices: Profile[]) {
+function connectProfiles(devices: Profile[], kind: "ssh" | "sftp" = "ssh") {
   const used = sessions.filter((session) => session.state !== "ended").length;
   if (devices.length + used > 16) throw new Error("Choose fewer devices or close some sessions.");
-  for (const device of devices) openSession(device, device.name);
+  for (const device of devices) openSession(device, device.name, kind);
   requestAnimationFrame(() => fitTerminals(true));
 }
 
@@ -177,7 +179,12 @@ function renderDevice(profile: Profile) {
   return row;
 }
 
-function showDialog(mode: typeof dialogMode, profile: Profile | null = null, group = "") {
+function showDialog(
+  mode: typeof dialogMode,
+  profile: Profile | null = null,
+  group = "",
+  draft?: { endpoint: Endpoint; name: string },
+) {
   dialogMode = mode;
   editing = profile;
   form.reset();
@@ -205,7 +212,11 @@ function showDialog(mode: typeof dialogMode, profile: Profile | null = null, gro
       field.value = String(profile[key] ?? "");
     }
   }
-  const template = profile ?? connectionDefaults;
+  if (draft) {
+    element<HTMLInputElement>("name").value = draft.name;
+    element<HTMLInputElement>("host").value = draft.endpoint.host;
+  }
+  const template = profile ?? draft?.endpoint ?? connectionDefaults;
   for (const key of ["username", "port"] as const) {
     (form.elements.namedItem(key) as HTMLInputElement).value = String(template[key] ?? "");
   }
@@ -325,25 +336,38 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-element("delete-device").addEventListener("click", () => {
-  if (!editing) return;
-  element("remove-description").textContent = `Remove ${editing.name} from the device library?`;
+let removingProfile: Profile | null = null;
+
+function confirmRemoveProfile(profile: Profile) {
+  removingProfile = profile;
+  element("remove-description").textContent = `Remove ${profile.name} from the device library?`;
   removeDialog.showModal();
   element("remove-cancel").focus();
+}
+
+element("delete-device").addEventListener("click", () => {
+  if (editing) confirmRemoveProfile(editing);
 });
-element("remove-cancel").addEventListener("click", () => removeDialog.close());
+element("remove-cancel").addEventListener("click", () => {
+  if (!removeConfirm.disabled) removeDialog.close();
+});
 removeConfirm.addEventListener("click", async () => {
-  if (!editing) return;
+  if (!removingProfile || removeConfirm.disabled) return;
+  const profile = removingProfile;
   removeConfirm.disabled = true;
   try {
-    setProfiles(await desktop.deleteProfile(editing.id));
+    setProfiles(await desktop.deleteProfile(profile.id));
     removeDialog.close();
-    dialog.close();
+    if (dialog.open) dialog.close();
     renderDevices();
   } catch (error) {
     removeDialog.close();
-    formError.textContent = errorMessage(error);
-    formError.hidden = false;
+    if (dialog.open) {
+      formError.textContent = errorMessage(error);
+      formError.hidden = false;
+    } else {
+      message(errorMessage(error));
+    }
   } finally {
     removeConfirm.disabled = false;
   }
@@ -430,6 +454,8 @@ function renderSessions() {
     const selected = session === active;
     session.pane.hidden = layout === "tabs" && !selected;
     session.pane.classList.toggle("selected", selected);
+    session.pane.querySelector<HTMLElement>(".tile-label")!.textContent =
+      session.kind === "sftp" ? `SFTP · ${session.name}` : session.name;
     const tab = make("div", `tab${selected ? " selected" : ""}`);
     const select = make("button", "tab-select");
     select.type = "button";
@@ -441,6 +467,7 @@ function renderSessions() {
     select.addEventListener("click", () => selectSession(session));
     const close = iconButton("icon-button tab-close", "close", `Close ${session.name}`);
     close.addEventListener("click", () => void removeSession(session));
+    bindContextMenu(tab, select, (event, anchor) => showSessionMenu(event, anchor, session));
     tab.append(select, close);
     tabs.append(tab);
   }
@@ -554,13 +581,15 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
-    endpoint, name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
+    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
     usingVault: useVault && Boolean(endpoint?.credentialId),
   };
   paneLabel.addEventListener("click", () => selectSession(session));
+  bindContextMenu(paneLabel, paneLabel, (event, anchor) => showSessionMenu(event, anchor, session));
+  bindContextMenu(surface, surface, (event, anchor) => showTerminalMenu(event, anchor, session));
   surface.addEventListener("pointerdown", () => {
     if (session !== active) selectSession(session, false);
   });
@@ -786,6 +815,133 @@ pasteDialog.addEventListener("close", () => {
   pasteText.value = "";
   pasteSession = null;
 });
+
+const renameTabDialog = element<HTMLDialogElement>("rename-tab-dialog");
+const renameTabName = element<HTMLInputElement>("rename-tab-name");
+const renameTabError = element("rename-tab-error");
+let renamingTab: Session | null = null;
+
+function renameTab(session: Session) {
+  renamingTab = session;
+  renameTabName.value = session.name;
+  renameTabError.hidden = true;
+  renameTabDialog.showModal();
+  renameTabName.select();
+}
+
+element("rename-tab-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!renamingTab || renamingTab.removed) {
+    renameTabDialog.close();
+    return;
+  }
+  const name = renameTabName.value.trim();
+  if (!name || /\p{Cc}/u.test(name)) {
+    renameTabError.textContent = "Enter a tab name without control characters.";
+    renameTabError.hidden = false;
+    return;
+  }
+  renamingTab.name = name;
+  renameTabDialog.close();
+  renderSessions();
+});
+
+function assertSessionReady(session: Session) {
+  if (session.removed || session.state !== "open") throw new Error("This session is no longer open.");
+}
+
+function commandTarget(session: Session): CommandTarget {
+  const ready = () => !session.removed && session.state === "open";
+  return {
+    ready,
+    review: (name, body) => {
+      assertSessionReady(session);
+      reviewInput(session, body, false, name);
+    },
+  };
+}
+
+function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
+  const profile = profiles.find(({ id }) => id === session.profileId);
+  const endpoint = session.endpoint;
+  const reconnect = session.state === "ended";
+  const edits: ContextAction[] = [
+    { label: "Rename tab…", run: () => renameTab(session) },
+    { label: "Reset tab name", disabled: session.name === session.originalName, run: () => {
+      session.name = session.originalName;
+      renderSessions();
+    } },
+  ];
+  if (profile) edits.push({ label: "Edit saved session…", run: () => showDialog("device", profile) });
+  else if (endpoint && !session.profileId) edits.push({
+    label: "Save as session…", run: () => showDialog("device", null, "", { endpoint, name: session.name }),
+  });
+  openContextMenu(event, anchor, session.name, [
+    [
+      {
+        label: reconnect ? "Reconnect" : "Disconnect",
+        disabled: reconnect ? availableSessionSlots() < 1 : session.state !== "open",
+        run: () => {
+          if (session.removed) return;
+          if (!reconnect && session.state === "open") return disconnect(session);
+          if (!reconnect || session.state !== "ended") return;
+          if (availableSessionSlots() < 1) throw new Error("Close a session before reconnecting.");
+          reconnectSession(session);
+        },
+      },
+      { label: "Clone session", disabled: availableSessionSlots() < 1, run: () => {
+        if (session.removed || availableSessionSlots() < 1) return;
+        openSession(endpoint, session.name, session.kind, session.serial ?? null, session.usingVault);
+      } },
+      ...(session.kind === "ssh" && endpoint ? [{ label: "Open SFTP", disabled: availableSessionSlots() < 1, run: () => {
+        if (session.removed || availableSessionSlots() < 1) return;
+        openSession(endpoint, session.name, "sftp", null, session.usingVault);
+      } }] : []),
+    ],
+    edits,
+    [
+      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+        assertSessionReady(session);
+        commandLibrary.open(commandTarget(session));
+      } },
+      { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
+      { label: "Close tab", run: () => removeSession(session) },
+    ],
+  ], (error) => message(errorMessage(error)));
+}
+
+function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
+  const selection = session.terminal.getSelection();
+  openContextMenu(event, anchor, session.name, [
+    [
+      { label: "Copy selection", disabled: !selection, run: () => navigator.clipboard.writeText(selection) },
+      { label: "Review clipboard paste…", disabled: session.state !== "open", run: async () => {
+        assertSessionReady(session);
+        const text = await navigator.clipboard.readText();
+        assertSessionReady(session);
+        if (text) reviewInput(session, text, true);
+      } },
+      { label: "Select all output", run: () => {
+        if (!session.removed) session.terminal.selectAll();
+      } },
+    ],
+    [
+      { label: "Find in terminal…", run: () => {
+        if (session.removed) return;
+        selectSession(session, false);
+        showFind();
+      } },
+      { label: "Compose input…", disabled: session.state !== "open", run: () => {
+        assertSessionReady(session);
+        reviewInput(session);
+      } },
+      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+        assertSessionReady(session);
+        commandLibrary.open(commandTarget(session));
+      } },
+    ],
+  ], (error) => message(errorMessage(error)));
+}
 
 const sessionList = element("session-list");
 const sessionFilter = element<HTMLInputElement>("session-filter");
@@ -1265,10 +1421,16 @@ const savedSessions = bindSavedSessions({
   deleteFolder: async (path, ids) => setProfiles(await desktop.deleteProfileFolder(path, ids)),
   addDevice: (group) => showDialog("device", null, group),
   connect: connectProfiles,
+  editProfiles: (targets) => {
+    if (targets.length === 1) showDialog("device", targets[0]);
+    else deviceManager.editProfiles(targets);
+  },
+  removeProfile: confirmRemoveProfile,
+  exportProfiles: (targets) => saveText("profiles", buildDeviceBackup(targets, true)),
   renderDevice,
   error: () => libraryError,
 });
-bindDeviceManager({
+const deviceManager = bindDeviceManager({
   tree: savedSessions.tree,
   set: (devices) => {
     setProfiles(devices);
@@ -1277,9 +1439,8 @@ bindDeviceManager({
   connect: connectProfiles,
   exportDevices: (devices, redact) => desktop.saveText("profiles", buildDeviceBackup(devices, redact)),
 });
-bindCommandLibrary((name, body) => {
-  if (active?.state === "open") reviewInput(active, body, false, name);
-}, () => active?.state === "open");
+const commandLibrary = bindCommandLibrary(() => active ? commandTarget(active) : null);
+bindContextMenuControls();
 let fitFrame = 0;
 new ResizeObserver(() => {
   cancelAnimationFrame(fitFrame);

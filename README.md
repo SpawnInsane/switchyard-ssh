@@ -18,6 +18,7 @@ To build desktop packages for your current platform, run `npm run tauri build`. 
 - **Quick connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Select **SFTP** to start a separate file transfer session. Saved devices also have an SFTP button. Select **Save to device library** in Quick connect to create a profile and connect in one step.
 - In the **Session Manager** sidebar, right-click the heading or blank space to create a top-level folder. Right-click any folder to add a subfolder, rename it, or move it. **Cut folder** and **Paste folder** also move a branch. **Delete folder** asks for confirmation before removing the folder and the saved devices inside it.
 - Click a session or folder to select it. **Shift-click** selects the visible range. **Alt-click**, **Ctrl-click**, or **Command-click** toggles individual items. Drag the selection onto a folder, or onto the **Session Manager** heading to move it to the top level. In **Manual order**, drag sessions above or below a sibling, or drop folders along the top or bottom edge of a sibling to reorder them.
+- Right-click a saved session or selection to connect, open SFTP, edit settings, move it, or export redacted profiles. **Shift+F10** opens the menu from the keyboard.
 - Double-click a saved session or press **Enter** on it to connect. Click a folder’s arrow to expand or collapse it.
 - **Add device** saves a named connection. Use a folder path such as `Lab / Switches` or create folders from the sidebar. Folder actions can connect all devices in a folder and its subfolders.
 - Search by name, folder, host, username, or description. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
@@ -27,11 +28,12 @@ Use **Tools → Connection defaults** to prefill SSH options and terminal prefer
 
 ## Work with sessions
 
+- Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the session. Right-click terminal output to copy, review a clipboard paste, find text, or open the command library for that terminal.
 - Use **Layout** to switch between tabs, columns, and rows. **Active sessions** lets you filter sessions, disconnect, reconnect, or close them in bulk, and clone or reorder a selected session. Disconnecting keeps the output visible. Reconnecting or cloning starts a fresh terminal.
 - **Workspace snapshots** save your session definitions and tab or tile layout. Enter a new name to save, rename, or duplicate a snapshot. Select **Replace from current** to capture the current sessions and layout under the selected snapshot name. Select **Open on startup** to make that snapshot take precedence over reopening the last saved device tabs.
 - **Tools → Terminal settings** can reopen saved SSH and SFTP device tabs at startup. This is off by default. Device and Quick connect terminal preferences can override appearance, scrollback, terminal size, and the SSH `TERM` value.
 - **Tools** opens local shells and serial consoles, searches terminal output, inspects received bytes, saves transcripts, and opens a scratchpad. The serial console needs operating-system access to the selected port.
-- **Tools → Command library** organizes reusable commands into folders and supports JSON backup and import. Review and edit a command in the composer before sending it. Multiline clipboard pastes also open a review dialog.
+- **Tools → Command library** organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending. Multiline clipboard pastes also open a review dialog.
 - **Tools → Start session log** records terminal output on demand. Select **Log file** in the status bar to see its path. Logs can contain commands or sensitive values echoed by the remote terminal.
 
 ## Save credentials

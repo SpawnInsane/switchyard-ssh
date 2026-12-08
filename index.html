@@ -233,22 +233,9 @@
       </div></footer>
     </dialog>
     <input id="import-file" type="file" accept=".json,.csv,.tsv,text/csv,text/tab-separated-values,application/json" hidden>
-    <dialog id="device-folder-actions" aria-labelledby="device-folder-actions-title">
-      <header class="dialog-header">
-        <h2 id="device-folder-actions-title"></h2>
-        <button type="button" class="icon-button" data-dismiss="device-folder-actions" aria-label="Close folder actions" data-icon="close"></button>
-      </header>
-      <div class="dialog-fields folder-action-buttons">
-        <button type="button" class="button primary" id="connect-device-folder">Connect all</button>
-        <button type="button" class="button secondary" id="add-device-in-folder">Add device here</button>
-        <button type="button" class="button secondary" id="add-device-subfolder">New folder</button>
-        <button type="button" class="button secondary" id="rename-device-folder">Rename folder</button>
-        <button type="button" class="button secondary" id="move-device-folder">Move folder…</button>
-        <button type="button" class="button secondary" id="cut-device-folder">Cut folder</button>
-        <button type="button" class="button secondary" id="paste-device-folder">Paste folder</button>
-        <button type="button" class="button danger" id="remove-device-folder">Delete folder…</button>
-        <p class="form-error" id="device-folder-actions-error" role="alert" hidden></p>
-      </div>
+    <dialog id="context-menu" class="context-menu">
+      <p class="context-title" aria-hidden="true"></p>
+      <div role="menu"></div>
     </dialog>
     <dialog id="device-folder-dialog" aria-labelledby="device-folder-title">
       <form id="device-folder-form">
@@ -274,6 +261,19 @@
         <button type="button" class="button secondary" id="cancel-delete-folder" autofocus>Cancel</button>
         <button type="button" class="button danger" id="confirm-delete-folder">Delete folder</button>
       </div></footer>
+    </dialog>
+    <dialog id="rename-tab-dialog" aria-labelledby="rename-tab-title">
+      <form id="rename-tab-form">
+        <header class="dialog-header"><h2 id="rename-tab-title">Rename tab</h2></header>
+        <div class="dialog-fields">
+          <label>Tab name<input id="rename-tab-name" maxlength="80" required autocomplete="off"></label>
+          <p class="form-error" id="rename-tab-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="rename-tab-dialog">Cancel</button>
+          <button type="submit" class="button primary">Rename</button>
+        </div></footer>
+      </form>
     </dialog>
     <dialog id="session-manager" aria-labelledby="session-manager-title">
       <header class="dialog-header">
