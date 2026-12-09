@@ -7,6 +7,7 @@
 - Right-click in Session Manager to create, rename, move, or delete nested folders. Move folders with a destination picker or Cut and Paste.
 - Select saved sessions and folders with Shift-click or Alt-click. Drag selections between folders or reorder siblings in Manual order.
 - Right-click saved sessions, folders, tabs, terminal output, and saved commands for actions and editing. Review commands and clipboard input for the selected terminal before sending.
+- Fix dragging saved sessions and folders between folders in the desktop app on Windows, where the webview's native file-drop handler blocked in-app drag and drop.
 - Add Telnet and raw TCP sessions alongside SSH, SFTP, local shell, and serial, with Telnet terminal-type and window-size negotiation.
 - Add per-device logon automation: an initial command, an optional carriage return, and expect/send steps with per-step timeouts.
 - Add per-device logging settings: raw or screen-text logs, file-name templates, timestamping, midnight rollover, unique names, and start-on-connect.
