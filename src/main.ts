@@ -8,6 +8,7 @@ import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
 import { bindSavedSessions } from "./saved-sessions";
+import { bindSidebarLayout } from "./sidebar-layout";
 import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { bindCredentialVault } from "./credential-vault";
@@ -1781,6 +1782,7 @@ const commandLibrary = bindCommandLibrary(() => {
     : null;
 });
 bindContextMenuControls();
+bindSidebarLayout();
 bindButtonBar({ send: sendToScope });
 bindKeywordEditor();
 bindKnownHosts();
