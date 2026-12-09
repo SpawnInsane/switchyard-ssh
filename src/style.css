@@ -143,6 +143,7 @@ svg { display: block; flex: none; }
 .search svg { width: 15px; height: 15px; }
 .device-view-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   margin: 5px 16px 0;

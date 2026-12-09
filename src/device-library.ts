@@ -77,6 +77,19 @@ export function devicesIn(folder: DeviceFolder): Profile[] {
   return folder.devices.concat(...[...folder.folders.values()].map(devicesIn));
 }
 
+/** Every folder path in the tree, parents before their children. */
+export function folderPaths(root: DeviceFolder): string[] {
+  const paths: string[] = [];
+  const walk = (folder: DeviceFolder) => {
+    for (const child of folder.folders.values()) {
+      paths.push(child.path);
+      walk(child);
+    }
+  };
+  walk(root);
+  return paths;
+}
+
 interface DeviceManagerActions {
   tree(query: string): DeviceFolder;
   set(profiles: Profile[]): void;
