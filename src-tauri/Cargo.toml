@@ -12,12 +12,15 @@ base64 = "0.22"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 portable-pty = "0.9"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serial2 = "0.2"
 sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2.7.3"
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 tempfile = "3"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"

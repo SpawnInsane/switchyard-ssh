@@ -1,6 +1,36 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { UpdateInfo } from "./updates";
 
 export { isTauri as isDesktop };
+
+export function checkForUpdate(current: string, includePrereleases: boolean): Promise<UpdateInfo | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to check for updates.");
+  return invoke("check_for_update", { current, includePrereleases });
+}
+
+export function openReleasePage(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open a release page.");
+  return invoke("open_release_page", { url });
+}
+
+export interface UpdateProgress {
+  event: "started" | "downloading" | "installing";
+  version?: string;
+  chunk?: number;
+  total?: number | null;
+}
+
+export function installUpdate(includePrereleases: boolean, onProgress: (progress: UpdateProgress) => void): Promise<string> {
+  if (!isTauri()) throw new Error("Open the desktop app to install updates.");
+  const progress = new Channel<UpdateProgress>();
+  progress.onmessage = onProgress;
+  return invoke("install_update", { includePrereleases, progress });
+}
+
+export function restartApp(): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to restart.");
+  return invoke("restart_app");
+}
 
 export interface ExpectSend {
   expect: string;

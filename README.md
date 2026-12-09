@@ -22,9 +22,21 @@ Run the frontend unit tests with `npm test` and the backend tests with `cargo te
 - Double-click a saved session or press **Enter** on it to connect. Click a folder’s arrow to expand or collapse it.
 - **Add device** saves a named connection. Use a folder path such as `Lab / Switches` or create folders from the sidebar. Folder actions can connect all devices in a folder and its subfolders.
 - Search by name, folder, host, username, description, or protocol. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
+- **Migrating from SecureCRT**: **Tools → Import devices** also reads a SecureCRT **Tools → Export Settings** XML file. Session and folder names, SSH, SFTP, Telnet, and raw TCP transports, hosts, usernames, ports, descriptions, identity file paths, and session jump hosts carry over; identity paths written as `${VDS_SSH_DATA_PATH}` become `~/`. RDP, serial, local shell, and SecureCRT template sessions are skipped, passwords and vault entries are never imported, empty folders are not created, and folder paths longer than 60 characters keep their deepest folders. Settings exports up to 32 MB import in one step.
 - **Manage devices** lets you open multiple profiles or change their description, folder, username, or port in bulk. **Export selected** shares just the selected profiles and omits usernames, key paths, and jump hosts by default. **Tools → Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, `group`, `description`, and `protocol` (`ssh`, `sftp`, `telnet`, or `raw`). Use **Tools → Export devices** to save a JSON backup.
 
 Use **Tools → Connection defaults** to prefill SSH options and terminal preferences in Quick connect and new profiles. Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Telnet and raw TCP are built into Switchyard SSH; Telnet negotiates terminal type and window size, so resizing the window reaches the device. Profiles can specify identity and certificate paths, jump hosts (a comma-separated chain is allowed), keepalives, compression, agent and X11 forwarding, a SOCKS port, and TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
+
+## Updates
+
+The status bar shows the installed version in the bottom-right corner. Select it, or **Tools → Check for updates**, to ask GitHub for the newest published release of this repository. **New version available** appears under the version when a newer release exists.
+
+- Update checks contact `https://api.github.com/repos/SpawnInsane/switchyard-ssh/releases`. Nothing else is sent, and only release metadata is read.
+- **Check for updates when Switchyard SSH starts** is on by default. Turn it off in the updates dialog to check only on demand.
+- **Include pre-release and release-candidate versions** opts into `vX.Y.Z-rc.N` builds. Leave it off to follow stable releases only.
+- **Install update** downloads the signed installer for your platform, verifies it against the update key built into the app, installs it in place, and restarts Switchyard SSH. It only runs after you confirm the download; nothing is downloaded or executed before that.
+- **Release page** opens the GitHub release for a manual download instead.
+- Each release publishes a signed `latest.json` next to the installers. Releases published before in-place updates existed have no manifest, so those builds offer only the release page.
 
 ## Work with sessions
 
@@ -74,6 +86,8 @@ Saved passwords require a direct SSH or SFTP connection and an OpenSSH client wi
 ## Repository releases
 
 See [repository setup](.github/SETUP.md) for configuring version automation and releasing from `develop` to `main`.
+
+Releases also need the `TAURI_SIGNING_PRIVATE_KEY` repository secret: the updater private key that signs installers and the `latest.json` manifest. Without it the installer build fails rather than publishing an update that cannot be verified.
 
 ## Security and license
 

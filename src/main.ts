@@ -18,6 +18,8 @@ import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
+import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import versionInfo from "./version.json";
 import { bindKnownHosts } from "./known-hosts";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -1371,7 +1373,7 @@ importFile.addEventListener("change", async () => {
   importFile.value = "";
   if (!file) return;
   try {
-    if (file.size > 8 * 1024 * 1024) throw new Error("Choose a device backup under 8 MB.");
+    if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
     const entries = parseDevices(await file.text(), file.name);
     const before = profiles.length;
     setProfiles(await desktop.importProfiles(entries));
@@ -1382,6 +1384,174 @@ importFile.addEventListener("change", async () => {
     message(`Import failed. ${errorMessage(error)}`);
   }
 });
+
+// ---- Update checks ------------------------------------------------------
+const appVersion = versionInfo.version;
+const updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+const updateDialog = element<HTMLDialogElement>("update-dialog");
+const updateStatus = element("update-status");
+const updateResult = element("update-result");
+const updateVersion = element("update-version");
+const updatePublished = element("update-published");
+const updateNotes = element("update-notes");
+const updateOpenButton = element<HTMLButtonElement>("update-open");
+const updateInstallButton = element<HTMLButtonElement>("update-install");
+const updateAuto = element<HTMLInputElement>("update-auto");
+const updatePrereleases = element<HTMLInputElement>("update-prereleases");
+const appVersionButton = element<HTMLButtonElement>("app-version");
+const appVersionNote = element("app-version-note");
+let availableUpdate: UpdateInfo | null = null;
+let updateCheckPending = false;
+
+appVersionNote.hidden = true;
+element("app-version-value").textContent = appVersion;
+element("update-current").textContent = `Installed version ${appVersion}.`;
+appVersionButton.title = `Switchyard SSH ${appVersion} — check for updates`;
+updateAuto.checked = updatePreferences.auto;
+updatePrereleases.checked = updatePreferences.prereleases;
+
+function persistUpdatePreferences() {
+  updatePreferences.auto = updateAuto.checked;
+  updatePreferences.prereleases = updatePrereleases.checked;
+  localStorage.setItem(keys.updates, JSON.stringify(updatePreferences));
+}
+
+function showUpdate(info: UpdateInfo | null) {
+  availableUpdate = info;
+  appVersionNote.hidden = !info;
+  updateOpenButton.disabled = !info;
+  updateInstallButton.disabled = !info || !desktop.isDesktop();
+  updateResult.hidden = !info;
+  if (!info) return;
+  updateVersion.textContent = `${info.tag}${info.prerelease ? " · pre-release" : ""}`;
+  updatePublished.textContent = publishedLabel(info.publishedAt);
+  updateNotes.textContent = notesPreview(info.notes) || "No release notes were published for this release.";
+}
+
+async function checkForUpdates(manual: boolean) {
+  if (updateCheckPending) return;
+  updateCheckPending = true;
+  const button = element<HTMLButtonElement>("update-check");
+  button.disabled = true;
+  updateStatus.textContent = "Checking GitHub for updates…";
+  try {
+    const info = await desktop.checkForUpdate(appVersion, updatePreferences.prereleases);
+    showUpdate(info);
+    updateStatus.textContent = describeUpdate(info, appVersion);
+    if (manual) message(describeUpdate(info, appVersion));
+  } catch (error) {
+    showUpdate(null);
+    updateStatus.textContent = errorMessage(error);
+  } finally {
+    updateCheckPending = false;
+    button.disabled = false;
+  }
+}
+
+function openUpdateDialog() {
+  updateDialog.showModal();
+  void checkForUpdates(false);
+}
+
+for (const trigger of [appVersionButton, element<HTMLButtonElement>("check-updates")]) {
+  trigger.addEventListener("click", openUpdateDialog);
+}
+element("update-check").addEventListener("click", () => void checkForUpdates(true));
+updateOpenButton.addEventListener("click", async () => {
+  if (!availableUpdate) return;
+  try {
+    await desktop.openReleasePage(availableUpdate.url);
+  } catch (error) {
+    updateStatus.textContent = errorMessage(error);
+  }
+});
+for (const input of [updateAuto, updatePrereleases]) {
+  input.addEventListener("change", () => {
+    const channelChanged = updatePrereleases.checked !== updatePreferences.prereleases;
+    persistUpdatePreferences();
+    if (channelChanged && updateDialog.open) void checkForUpdates(false);
+  });
+}
+
+const installDialog = element<HTMLDialogElement>("update-install-dialog");
+const installMessage = element("update-install-message");
+const installProgress = element("update-install-progress");
+const installBar = element<HTMLProgressElement>("update-download");
+const installStatus = element("update-install-status");
+const installError = element("update-install-error");
+const installConfirmButton = element<HTMLButtonElement>("update-install-confirm");
+const installCancelButton = element<HTMLButtonElement>("update-install-cancel");
+let installingUpdate = false;
+
+updateInstallButton.addEventListener("click", () => {
+  if (!availableUpdate) return;
+  installMessage.textContent = `Download and install ${availableUpdate.tag}? Switchyard SSH will verify the download against its update key, install it, and restart.`;
+  installProgress.hidden = true;
+  installBar.value = 0;
+  installBar.max = 100;
+  installStatus.textContent = "";
+  installError.textContent = "";
+  installError.hidden = true;
+  installConfirmButton.disabled = false;
+  installCancelButton.disabled = false;
+  installingUpdate = false;
+  installDialog.showModal();
+});
+
+installCancelButton.addEventListener("click", () => {
+  if (!installingUpdate) installDialog.close();
+});
+
+installConfirmButton.addEventListener("click", async () => {
+  if (!availableUpdate || installingUpdate) return;
+  installingUpdate = true;
+  installConfirmButton.disabled = true;
+  installCancelButton.disabled = true;
+  installProgress.hidden = false;
+  installError.hidden = true;
+  installStatus.textContent = "Starting the download…";
+  const target = availableUpdate.tag;
+  let received = 0;
+  let installing = false;
+  try {
+    await desktop.installUpdate(updatePreferences.prereleases, (event) => {
+      if (event.event === "started") {
+        installStatus.textContent = `Downloading ${event.version ?? target}…`;
+      } else if (event.event === "downloading") {
+        received += event.chunk ?? 0;
+        const progress = downloadProgress(received, event.total);
+        if (progress.percent === null) {
+          installBar.removeAttribute("value");
+        } else {
+          installBar.max = 100;
+          installBar.value = progress.percent;
+        }
+        installStatus.textContent = progress.text;
+      } else if (event.event === "installing") {
+        installing = true;
+        installBar.value = installBar.max;
+        installStatus.textContent = "Installing… Switchyard SSH will restart when the update is applied.";
+      }
+    });
+    installStatus.textContent = "Update installed. Restarting…";
+    message(`Installed ${target}.`);
+    window.setTimeout(() => void desktop.restartApp(), 1_200);
+  } catch (error) {
+    // Windows exits the app while its installer runs, so a dropped call is expected.
+    if (installing) {
+      installStatus.textContent = "Installing… Switchyard SSH will restart when the update is applied.";
+      return;
+    }
+    installError.textContent = errorMessage(error);
+    installError.hidden = false;
+    installConfirmButton.disabled = false;
+    installCancelButton.disabled = false;
+    installingUpdate = false;
+  }
+});
+if (desktop.isDesktop() && updatePreferences.auto) {
+  window.setTimeout(() => void checkForUpdates(false), 4_000);
+}
 
 const settingsDialog = element<HTMLDialogElement>("settings-dialog");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
