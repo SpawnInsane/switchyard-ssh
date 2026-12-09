@@ -1,0 +1,33 @@
+name: Branch flow
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - pre-release
+      - main
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Branch flow
+    runs-on: ubuntu-latest
+    steps:
+      # Check out the base commit so the script always comes from the protected
+      # branch, never from the pull request being checked.
+      - name: Check out the base branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      - name: Verify develop -> pre-release -> main
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: .github/scripts/check-branch-flow.sh

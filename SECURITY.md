@@ -28,7 +28,7 @@ Report issues that could expose credentials, bypass host verification, execute c
 
 ## Release automation
 
-- Protect `develop`, `pre-release`, and `main` with branch rulesets that require a pull request, require signed commits, and block force pushes and deletion. `main` admits no bypass actors. `develop` and `pre-release` allow the repository admin role to bypass only because the release workflows commit version metadata and reset release notes with the operator's token; do not extend that bypass to other roles.
+- Protect `develop`, `pre-release`, and `main` with branch rulesets that require a pull request, require signed commits, and block force pushes and deletion. Require the `Branch flow` status check so only `develop` can target `pre-release` and only `pre-release` can target `main`; the check runs from the base commit so a pull request cannot rewrite it. `main` admits no bypass actors. `develop` and `pre-release` allow the repository admin role to bypass only because the release workflows commit version metadata and reset release notes with the operator's token; do not extend that bypass to other roles.
 
 Scope the release automation credential to this repository. Restrict write access to `main` and `develop`, and protect the release workflows and their helper script through code review. See [repository setup](.github/SETUP.md) for the release credential and branch requirements.
 
