@@ -70,8 +70,14 @@ jobs:
       # action only accepts files, so copy every asset into one flat folder.
       - name: Collect release assets
         run: |
+          # GitHub rewrites release asset names (spaces become dots), so stage
+          # the files under their final names to keep latest.json in step with
+          # the uploaded assets.
           mkdir -p installers
-          find downloads -type f -exec cp -v {} installers/ \;
+          while IFS= read -r file; do
+            safe="$(basename "$file" | sed 's/[^A-Za-z0-9._-]\+/./g')"
+            cp -v "$file" "installers/$safe"
+          done < <(find downloads -type f)
 
       - name: Compose update manifest
         env:
@@ -91,6 +97,14 @@ jobs:
           generateReleaseNotes: true
           generateReleaseNotesPreviousTag: ${{ needs.calculate_version.outputs.previous_tag }}
           makeLatest: true
+
+      - name: Verify the published update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.calculate_version.outputs.new_tag }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern latest.json --dir "$RUNNER_TEMP/published" --clobber
+          node .github/scripts/verify-update-manifest.cjs "$RUNNER_TEMP/published/latest.json" "$RELEASE_TAG"
 
   reset_release_notes:
     needs: release
