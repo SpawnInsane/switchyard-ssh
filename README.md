@@ -34,7 +34,9 @@ The status bar shows the installed version in the bottom-right corner. Select it
 - Update checks contact `https://api.github.com/repos/SpawnInsane/switchyard-ssh/releases`. Nothing else is sent, and only release metadata is read.
 - **Check for updates when Switchyard SSH starts** is on by default. Turn it off in the updates dialog to check only on demand.
 - **Include pre-release and release-candidate versions** opts into `vX.Y.Z-rc.N` builds. Leave it off to follow stable releases only.
-- Switchyard SSH never downloads or runs an installer by itself. Select **Open release page** to download the installer for your platform from GitHub.
+- **Install update** downloads the signed installer for your platform, verifies it against the update key built into the app, installs it in place, and restarts Switchyard SSH. It only runs after you confirm the download; nothing is downloaded or executed before that.
+- **Release page** opens the GitHub release for a manual download instead.
+- Each release publishes a signed `latest.json` next to the installers. Releases published before in-place updates existed have no manifest, so those builds offer only the release page.
 
 ## Work with sessions
 
@@ -84,6 +86,8 @@ Saved passwords require a direct SSH or SFTP connection and an OpenSSH client wi
 ## Repository releases
 
 See [repository setup](.github/SETUP.md) for configuring version automation and releasing from `develop` to `main`.
+
+Releases also need the `TAURI_SIGNING_PRIVATE_KEY` repository secret: the updater private key that signs installers and the `latest.json` manifest. Without it the installer build fails rather than publishing an update that cannot be verified.
 
 ## Security and license
 

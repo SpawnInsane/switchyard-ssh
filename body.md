@@ -7,7 +7,7 @@
 - Right-click in Session Manager to create, rename, move, or delete nested folders. Move folders with a destination picker or Cut and Paste.
 - Select saved sessions and folders with Shift-click or Alt-click. Drag selections between folders or reorder siblings in Manual order.
 - Right-click saved sessions, folders, tabs, terminal output, and saved commands for actions and editing. Review commands and clipboard input for the selected terminal before sending.
-- Show the installed version in the status bar and check GitHub for newer releases at startup, from the version badge, or from **Tools → Check for updates**. Opt in to pre-release and release-candidate versions, and open the release page to install.
+- Show the installed version in the status bar and check GitHub for newer releases at startup, from the version badge, or from **Tools → Check for updates**. Opt in to pre-release and release-candidate versions, install an update in place after confirming it, or open the release page instead. Update packages are signature-verified before they run.
 - Import SecureCRT settings exports with **Tools → Import devices**. Folders, SSH, SFTP, Telnet, and raw TCP sessions, descriptions, identity files, and session jump hosts carry over; RDP, serial, local shell, and template sessions are skipped, and passwords are never imported.
 - Fix dragging saved sessions and folders between folders in the desktop app on Windows, where the webview's native file-drop handler blocked in-app drag and drop.
 - Add Telnet and raw TCP sessions alongside SSH, SFTP, local shell, and serial, with Telnet terminal-type and window-size negotiation.
