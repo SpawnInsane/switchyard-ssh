@@ -1371,7 +1371,7 @@ importFile.addEventListener("change", async () => {
   importFile.value = "";
   if (!file) return;
   try {
-    if (file.size > 8 * 1024 * 1024) throw new Error("Choose a device backup under 8 MB.");
+    if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
     const entries = parseDevices(await file.text(), file.name);
     const before = profiles.length;
     setProfiles(await desktop.importProfiles(entries));
