@@ -3,8 +3,7 @@ name: AI review
 on:
   pull_request:
     branches:
-      - develop
-      - pre-release
+      - main
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -18,10 +17,13 @@ concurrency:
 jobs:
   review:
     name: AI review
-    # Same-repository, non-draft pull requests only: fork pull requests never
-    # receive repository secrets. Add `main` to the branches above to review
-    # release merges as well.
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.draft == false
+    # Review the release promotion only: pre-release -> main. Fork pull requests
+    # never receive repository secrets, and drafts are not reviewed yet.
+    if: >-
+      github.base_ref == 'main' &&
+      github.head_ref == 'pre-release' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
