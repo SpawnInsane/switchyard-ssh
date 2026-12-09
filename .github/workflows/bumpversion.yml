@@ -62,8 +62,16 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: installer-*
-          path: installers
+          path: downloads
           merge-multiple: true
+
+      # upload-artifact keeps bundle-relative folders for packages that produce
+      # files in more than one directory (macOS dmg + app), and the release
+      # action only accepts files, so copy every asset into one flat folder.
+      - name: Collect release assets
+        run: |
+          mkdir -p installers
+          find downloads -type f -exec cp -v {} installers/ \;
 
       - name: Compose update manifest
         env:
