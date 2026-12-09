@@ -100,6 +100,8 @@ See [repository setup](.github/SETUP.md) for the version automation and release 
 
 Releases also need the `TAURI_SIGNING_PRIVATE_KEY` repository secret: the updater private key that signs installers and the `latest.json` manifest. Without it the installer build fails rather than publishing an update that cannot be verified.
 
+The release workflows also need `RELEASE_SYNC_TOKEN` (a fine-grained token with write access to this repository) to push version commits, and `RELEASE_GPG_KEY` (an armored OpenPGP private key) to sign them. GitHub does not sign commits created through its REST API, so the workflows import that key, which is registered on the maintainer account, and sign locally; commits keep `github-actions[bot]` as the author and the account as committer. Use a dedicated key for this, never the maintainer's personal signing key, and rotate it by registering a new key and replacing the secret.
+
 ## Security and license
 
 Report vulnerabilities privately using the [security policy](SECURITY.md). Switchyard SSH is available under the [MIT License](LICENSE.md).
