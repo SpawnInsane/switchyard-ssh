@@ -3660,11 +3660,13 @@ name = "switchyard-ssh"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "chrono",
  "keyring",
  "portable-pty",
  "serde",
  "serde_json",
  "serial2",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
