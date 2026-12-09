@@ -18,6 +18,8 @@ import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
+import { describeUpdate, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import versionInfo from "./version.json";
 import { bindKnownHosts } from "./known-hosts";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -1382,6 +1384,95 @@ importFile.addEventListener("change", async () => {
     message(`Import failed. ${errorMessage(error)}`);
   }
 });
+
+// ---- Update checks ------------------------------------------------------
+const appVersion = versionInfo.version;
+const updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+const updateDialog = element<HTMLDialogElement>("update-dialog");
+const updateStatus = element("update-status");
+const updateResult = element("update-result");
+const updateVersion = element("update-version");
+const updatePublished = element("update-published");
+const updateNotes = element("update-notes");
+const updateOpenButton = element<HTMLButtonElement>("update-open");
+const updateAuto = element<HTMLInputElement>("update-auto");
+const updatePrereleases = element<HTMLInputElement>("update-prereleases");
+const appVersionButton = element<HTMLButtonElement>("app-version");
+const appVersionNote = element("app-version-note");
+let availableUpdate: UpdateInfo | null = null;
+let updateCheckPending = false;
+
+appVersionNote.hidden = true;
+element("app-version-value").textContent = appVersion;
+element("update-current").textContent = `Installed version ${appVersion}.`;
+appVersionButton.title = `Switchyard SSH ${appVersion} — check for updates`;
+updateAuto.checked = updatePreferences.auto;
+updatePrereleases.checked = updatePreferences.prereleases;
+
+function persistUpdatePreferences() {
+  updatePreferences.auto = updateAuto.checked;
+  updatePreferences.prereleases = updatePrereleases.checked;
+  localStorage.setItem(keys.updates, JSON.stringify(updatePreferences));
+}
+
+function showUpdate(info: UpdateInfo | null) {
+  availableUpdate = info;
+  appVersionNote.hidden = !info;
+  updateOpenButton.disabled = !info;
+  updateResult.hidden = !info;
+  if (!info) return;
+  updateVersion.textContent = `${info.tag}${info.prerelease ? " · pre-release" : ""}`;
+  updatePublished.textContent = publishedLabel(info.publishedAt);
+  updateNotes.textContent = notesPreview(info.notes) || "No release notes were published for this release.";
+}
+
+async function checkForUpdates(manual: boolean) {
+  if (updateCheckPending) return;
+  updateCheckPending = true;
+  const button = element<HTMLButtonElement>("update-check");
+  button.disabled = true;
+  updateStatus.textContent = "Checking GitHub for updates…";
+  try {
+    const info = await desktop.checkForUpdate(appVersion, updatePreferences.prereleases);
+    showUpdate(info);
+    updateStatus.textContent = describeUpdate(info, appVersion);
+    if (manual) message(describeUpdate(info, appVersion));
+  } catch (error) {
+    showUpdate(null);
+    updateStatus.textContent = errorMessage(error);
+  } finally {
+    updateCheckPending = false;
+    button.disabled = false;
+  }
+}
+
+function openUpdateDialog() {
+  updateDialog.showModal();
+  void checkForUpdates(false);
+}
+
+for (const trigger of [appVersionButton, element<HTMLButtonElement>("check-updates")]) {
+  trigger.addEventListener("click", openUpdateDialog);
+}
+element("update-check").addEventListener("click", () => void checkForUpdates(true));
+updateOpenButton.addEventListener("click", async () => {
+  if (!availableUpdate) return;
+  try {
+    await desktop.openReleasePage(availableUpdate.url);
+  } catch (error) {
+    updateStatus.textContent = errorMessage(error);
+  }
+});
+for (const input of [updateAuto, updatePrereleases]) {
+  input.addEventListener("change", () => {
+    const channelChanged = updatePrereleases.checked !== updatePreferences.prereleases;
+    persistUpdatePreferences();
+    if (channelChanged && updateDialog.open) void checkForUpdates(false);
+  });
+}
+if (desktop.isDesktop() && updatePreferences.auto) {
+  window.setTimeout(() => void checkForUpdates(false), 4_000);
+}
 
 const settingsDialog = element<HTMLDialogElement>("settings-dialog");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");

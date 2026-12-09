@@ -34,6 +34,7 @@ export const keys = {
   defaults: "switchyard-connection-defaults-v1",
   deviceLibrary: "switchyard-device-library-v1",
   keywords: "switchyard-keywords-v1",
+  updates: "switchyard-updates-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {

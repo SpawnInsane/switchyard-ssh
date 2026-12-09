@@ -1,6 +1,17 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { UpdateInfo } from "./updates";
 
 export { isTauri as isDesktop };
+
+export function checkForUpdate(current: string, includePrereleases: boolean): Promise<UpdateInfo | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to check for updates.");
+  return invoke("check_for_update", { current, includePrereleases });
+}
+
+export function openReleasePage(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open a release page.");
+  return invoke("open_release_page", { url });
+}
 
 export interface ExpectSend {
   expect: string;

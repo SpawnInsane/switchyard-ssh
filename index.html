@@ -79,6 +79,7 @@
                 <button type="button" id="export-devices">Export devices</button>
                 <button type="button" id="terminal-settings">Terminal settings</button>
                 <button type="button" id="connection-defaults">Connection defaults</button>
+                <button type="button" id="check-updates">Check for updates</button>
                 <button type="button" id="open-notes">Scratchpad</button>
               </div>
             </details>
@@ -133,6 +134,10 @@
           <button class="button small secondary" id="show-log-path" type="button" hidden>Log file</button>
           <button class="button small secondary" id="session-action" type="button" hidden></button>
           <button class="button small secondary" id="manual-connect" type="button" hidden>Connect manually</button>
+          <button class="version-badge" id="app-version" type="button" title="Check for updates">
+            <span id="app-version-value"></span>
+            <span class="version-note" id="app-version-note" hidden>New version available</span>
+          </button>
           <span id="session-count"></span>
         </footer>
       </main>
@@ -392,6 +397,29 @@
           <button type="submit" class="button primary">Apply</button>
         </div></footer>
       </form>
+    </dialog>
+    <dialog id="update-dialog" aria-labelledby="update-title">
+      <header class="dialog-header"><h2 id="update-title">Updates</h2>
+        <button type="button" class="icon-button" data-dismiss="update-dialog" aria-label="Close updates" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <p class="update-current" id="update-current"></p>
+        <div class="inline-controls">
+          <button type="button" class="button secondary" id="update-check">Check now</button>
+          <span id="update-status" role="status"></span>
+        </div>
+        <div id="update-result" hidden>
+          <h3 id="update-version"></h3>
+          <p class="update-current" id="update-published"></p>
+          <pre class="update-notes" id="update-notes"></pre>
+        </div>
+        <label><input type="checkbox" id="update-auto"> Check for updates when Switchyard SSH starts</label>
+        <label><input type="checkbox" id="update-prereleases"> Include pre-release and release-candidate versions</label>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" data-dismiss="update-dialog">Close</button>
+        <button type="button" class="button primary" id="update-open" disabled>Open release page</button>
+      </div></footer>
     </dialog>
     <dialog id="paste-dialog" aria-labelledby="paste-title">
       <header class="dialog-header"><h2 id="paste-title">Review multiline paste</h2></header>

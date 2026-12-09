@@ -8,6 +8,7 @@ mod logging;
 mod profiles;
 mod ssh;
 mod telnet;
+mod updates;
 mod vault;
 
 use tauri::{Manager, WindowEvent};
@@ -23,6 +24,7 @@ fn main() {
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(ssh::Sessions::default())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
@@ -60,6 +62,8 @@ fn main() {
             ssh::resize_session,
             ssh::close_session,
             ssh::set_session_logging,
+            updates::check_for_update,
+            updates::open_release_page,
         ])
         .run(tauri::generate_context!())
         .expect("could not launch Switchyard SSH");
