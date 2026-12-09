@@ -1,3 +1,3 @@
 # Version automation setup
 
-See the [setup and release instructions in the README](../README.md#set-up-release-automation).
+See the [repository release instructions in the README](../README.md#repository-releases).

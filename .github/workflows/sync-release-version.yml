@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   sync-version:
-    if: github.head_ref == 'develop' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.head_ref == 'pre-release' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Check out pull request merge
@@ -28,7 +28,7 @@ jobs:
         id: calculated_version
         run: node .github/scripts/calculate-release-version.cjs --channel=stable
 
-      - name: Check out develop
+      - name: Check out pre-release
         env:
           HEAD_BRANCH: ${{ github.head_ref }}
         run: git checkout -B "$HEAD_BRANCH" "origin/$HEAD_BRANCH"

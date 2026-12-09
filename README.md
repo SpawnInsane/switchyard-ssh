@@ -85,7 +85,13 @@ Saved passwords require a direct SSH or SFTP connection and an OpenSSH client wi
 
 ## Repository releases
 
-See [repository setup](.github/SETUP.md) for configuring version automation and releasing from `develop` to `main`.
+Changes flow through three branches:
+
+1. Pull requests merge into `develop`.
+2. `develop` merges into `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
+3. `pre-release` merges into `main`, which publishes the stable release.
+
+See [repository setup](.github/SETUP.md) for the version automation and release secrets.
 
 Releases also need the `TAURI_SIGNING_PRIVATE_KEY` repository secret: the updater private key that signs installers and the `latest.json` manifest. Without it the installer build fails rather than publishing an update that cannot be verified.
 
