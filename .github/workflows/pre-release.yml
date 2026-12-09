@@ -71,7 +71,7 @@ jobs:
     if: needs.calculate_version.outputs.publish == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
     outputs:
       commit_sha: ${{ steps.version_commit.outputs.commit_sha }}
     steps:
@@ -79,7 +79,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-          persist-credentials: false
 
       - name: Update version metadata
         env:
@@ -107,15 +106,7 @@ jobs:
 
       - name: Push updated version
         if: steps.version_commit.outputs.changed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.RELEASE_SYNC_TOKEN }}
-        run: |
-          if [ -z "$GH_TOKEN" ]; then
-            echo "::error::Configure the RELEASE_SYNC_TOKEN repository secret before publishing prereleases."
-            exit 1
-          fi
-          gh auth setup-git
-          git push origin HEAD:pre-release
+        run: git push origin HEAD:pre-release
 
   build_installers:
     needs:
