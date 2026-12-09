@@ -16,6 +16,11 @@ const paths = {
   chevron: '<path d="m9 6 6 6-6 6"/>',
   edit: '<path d="m13 6 5 5M4 20l1-5L16 4a2 2 0 0 1 3 0l1 1a2 2 0 0 1 0 3L9 19z"/>',
   arrow: '<path d="M5 12h14m-5-5 5 5-5 5"/>',
+  dense: '<path d="M4 6.5h16M4 12h16M4 17.5h16"/>',
+  collapse: '<path d="m11 6-6 6 6 6M18 6l-6 6 6 6"/>',
+  expand: '<path d="m13 6 6 6-6 6M6 6l6 6-6 6"/>',
+  expandAll: '<path d="M4 5h16M4 8h16M8 14l4 4 4-4"/>',
+  collapseAll: '<path d="M4 5h16M4 8h16M8 18l4-4 4 4"/>',
 } as const;
 
 export type Icon = keyof typeof paths;

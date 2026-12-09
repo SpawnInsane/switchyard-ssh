@@ -1,23 +1,9 @@
 # Release notes
 
-- Let saved SSH and SFTP logins verify a new device's host key and connect on the first attempt.
-- Reuse connection defaults, save profiles from Quick connect, and find devices by description.
-- Bulk-edit descriptions and export selected devices with optional redaction of usernames, key paths, and jump hosts.
-- Clone or reorder sessions, reconnect selected sessions, and rename, copy, replace, or reopen a workspace snapshot at startup.
-- Right-click in Session Manager to create, rename, move, or delete nested folders. Move folders with a destination picker or Cut and Paste.
-- Select saved sessions and folders with Shift-click or Alt-click. Drag selections between folders or reorder siblings in Manual order.
-- Right-click saved sessions, folders, tabs, terminal output, and saved commands for actions and editing. Review commands and clipboard input for the selected terminal before sending.
-- Show the installed version in the status bar and check GitHub for newer releases at startup, from the version badge, or from **Tools → Check for updates**. Opt in to pre-release and release-candidate versions, install an update in place after confirming it, or open the release page instead. Update packages are signature-verified before they run.
-- Import SecureCRT settings exports with **Tools → Import devices**. Folders, SSH, SFTP, Telnet, and raw TCP sessions, descriptions, identity files, and session jump hosts carry over; RDP, serial, local shell, and template sessions are skipped, and passwords are never imported.
-- Fix dragging saved sessions and folders between folders in the desktop app on Windows, where the webview's native file-drop handler blocked in-app drag and drop.
-- Add Telnet and raw TCP sessions alongside SSH, SFTP, local shell, and serial, with Telnet terminal-type and window-size negotiation.
-- Add per-device logon automation: an initial command, an optional carriage return, and expect/send steps with per-step timeouts.
-- Add per-device logging settings: raw or screen-text logs, file-name templates, timestamping, midnight rollover, unique names, and start-on-connect.
-- Extend terminal emulation choices to xterm 256-colour, xterm, VT100/102/220/320, ANSI, SCO ANSI, Linux console, and dumb terminals.
-- Add a command window with active, visible, and all-session scopes plus history, and a user-defined button bar.
-- Add keyword highlighting sets with per-rule colour, bold, and case sensitivity.
-- Add a known-hosts viewer that shows key types and SHA-256 fingerprints and can prune entries with an audit comment.
-- Add printable transcripts and `--list-sessions`, `--export`, and `--import` command-line switches with name/folder filters.
-- Allow jump-host chains and multiple TCP forwards per device.
-- Add frontend unit tests with Vitest and extend the README and security policy for the new features.
-- Add issue templates for bug reports and feature requests.
+- Keep the Session Manager in the order you set: the sort selector is gone, and sessions and folders stay where you drop them. Use drag and drop, or **Move up** and **Move down** in the right-click menu, to arrange them.
+- Resize the Session Manager by dragging its right edge, double-click the edge or press **Enter** on it to restore the default width, and minimize the whole panel to a narrow rail from the toolbar.
+- Switch the Session Manager to a compact list that shows only session names, so more sessions fit on screen at once. The width, compact list, and minimized panel are remembered between launches.
+- Expand or collapse every folder and subfolder from the Session Manager toolbar, or toggle one folder at a time from its right-click menu.
+- Dependency updates now go through the develop, preview, and stable release flow, so security patches are tested in a release candidate before they reach a stable release.
+- A release candidate is no longer generated when a `pre-release` build lands while a `pre-release` → `main` pull request is open, so the pending release keeps the version it is being promoted with.
+- The automated version and release-note commits are now signed with a dedicated release key, so promotions no longer need a signature bypass.

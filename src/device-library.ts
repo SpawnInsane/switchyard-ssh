@@ -8,15 +8,12 @@ export interface DeviceFolder {
   folders: Map<string, DeviceFolder>;
 }
 
-export type DeviceSort = "alphabetical" | "natural" | "manual";
 export interface DeviceLibraryState {
   folders: string[];
   collapsed: string[];
-  sort: DeviceSort;
   order: Record<string, string[]>;
 }
 
-const alphabetical = new Intl.Collator();
 const natural = new Intl.Collator(undefined, { numeric: true });
 
 export function folderPath(group: string): string[] {
@@ -72,19 +69,25 @@ export function orderedEntries<T extends { name: string }>(
   parent: string,
 ): T[] {
   const positions = new Map((state.order[parent] ?? []).map((key, index) => [key, index]));
-  const collator = state.sort === "natural" ? natural : alphabetical;
-  return [...entries].sort((a, b) => {
-    if (state.sort === "manual") {
-      const index = (item: T) => positions.get(id(item)) ?? Number.MAX_SAFE_INTEGER;
-      const order = index(a) - index(b);
-      if (order) return order;
-    }
-    return collator.compare(a.name, b.name);
-  });
+  const position = (entry: T) => positions.get(id(entry)) ?? Number.MAX_SAFE_INTEGER;
+  return [...entries].sort((a, b) => position(a) - position(b) || natural.compare(a.name, b.name));
 }
 
 export function devicesIn(folder: DeviceFolder): Profile[] {
   return folder.devices.concat(...[...folder.folders.values()].map(devicesIn));
+}
+
+/** Every folder path in the tree, parents before their children. */
+export function folderPaths(root: DeviceFolder): string[] {
+  const paths: string[] = [];
+  const walk = (folder: DeviceFolder) => {
+    for (const child of folder.folders.values()) {
+      paths.push(child.path);
+      walk(child);
+    }
+  };
+  walk(root);
+  return paths;
 }
 
 interface DeviceManagerActions {

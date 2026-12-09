@@ -8,7 +8,11 @@
   </head>
   <body>
     <div class="app-shell">
-      <aside class="sidebar" aria-label="Device library">
+      <button type="button" class="sidebar-expand" id="sidebar-expand" title="Show the Session Manager" aria-label="Show the Session Manager" hidden>
+        <span data-icon="expand"></span>
+        <span class="sidebar-expand-label">Sessions</span>
+      </button>
+      <aside class="sidebar" id="session-sidebar" aria-label="Device library">
         <div class="brand">
           <div class="brand-mark" data-icon="terminal"></div>
           <div>
@@ -30,12 +34,12 @@
           <input id="device-search" type="search" placeholder="Search devices" aria-label="Search devices" title="End a search with / to match folders only" autocomplete="off">
         </label>
         <div class="device-view-controls">
-          <select id="device-sort" aria-label="Sort devices">
-            <option value="alphabetical">Alphabetical</option>
-            <option value="natural">Natural order</option>
-            <option value="manual">Manual order</option>
-          </select>
+          <button type="button" class="icon-button" id="expand-all-folders" title="Expand all folders" aria-label="Expand all folders" data-icon="expandAll"></button>
+          <button type="button" class="icon-button" id="collapse-all-folders" title="Collapse all folders" aria-label="Collapse all folders" data-icon="collapseAll"></button>
+          <button type="button" class="icon-button" id="toggle-device-compact" title="Compact sessions (name only)" aria-label="Compact sessions, name only" aria-pressed="false" data-icon="dense"></button>
+          <span class="device-view-spacer"></span>
           <button type="button" class="icon-button" id="refresh-devices" title="Refresh devices" aria-label="Refresh devices" data-icon="refresh"></button>
+          <button type="button" class="icon-button" id="collapse-sidebar" title="Minimize the Session Manager" aria-label="Minimize the Session Manager" data-icon="collapse"></button>
         </div>
         <p class="form-error session-move-error" id="session-move-error" role="alert" hidden></p>
         <div id="devices" class="devices"></div>
@@ -45,6 +49,7 @@
             <span>Quick connect</span>
           </button>
         </div>
+        <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Session Manager" aria-valuemin="180" aria-valuemax="560" tabindex="0"></div>
       </aside>
 
       <main class="workspace">

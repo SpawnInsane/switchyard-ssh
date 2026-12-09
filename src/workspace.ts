@@ -33,6 +33,7 @@ export const keys = {
   reopen: "switchyard-reopen-devices-v1",
   defaults: "switchyard-connection-defaults-v1",
   deviceLibrary: "switchyard-device-library-v1",
+  sidebar: "switchyard-sidebar-v1",
   keywords: "switchyard-keywords-v1",
   updates: "switchyard-updates-v1",
 };

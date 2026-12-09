@@ -45,13 +45,34 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Prevent duplicate prereleases for a merge
+      - name: Decide whether to publish a prerelease
         if: steps.merged_pull_request.outputs.publish == 'true'
         id: release_needed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           EXISTING_TAG="$(git tag --points-at HEAD --list 'v*-rc.*' | head -n 1)"
           if [ -n "$EXISTING_TAG" ]; then
             echo "${GITHUB_SHA} already has prerelease tag ${EXISTING_TAG}; skipping duplicate release."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A pre-release -> main pull request freezes the candidate: merging
+          # develop into pre-release must not cut a newer release candidate
+          # while that release is waiting to land on main.
+          OPEN_RELEASE=""
+          if ! OPEN_RELEASE="$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head pre-release --state open --json number --jq 'length')"; then
+            echo "::warning::Could not check for an open pre-release -> main pull request; not publishing a release candidate."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "${OPEN_RELEASE:-0}" -gt 0 ]; then
+            echo "A pre-release -> main pull request is open; not cutting a new release candidate for this merge."
+            {
+              echo "### Release candidate skipped"
+              echo
+              echo "A \`pre-release\` → \`main\` pull request is open, so this merge into \`pre-release\` does not publish a new release candidate."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
             echo "publish=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -81,6 +102,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Configure signed commits
+        uses: ./.github/actions/sign-commits
+        with:
+          key: ${{ secrets.RELEASE_GPG_KEY }}
+
       - name: Update version metadata
         env:
           NEXT_TAG: ${{ needs.calculate_version.outputs.new_tag }}
@@ -98,10 +124,8 @@ jobs:
             echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src/version.json
-          git commit -m "chore: prepare ${NEXT_TAG} prerelease"
+          git commit -S --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" -m "chore: prepare ${NEXT_TAG} prerelease"
           echo "changed=true" >> "$GITHUB_OUTPUT"
           echo "commit_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
