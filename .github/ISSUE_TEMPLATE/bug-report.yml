@@ -1,0 +1,168 @@
+name: Bug report
+description: Report a reproducible problem with Switchyard SSH.
+title: "[Bug]: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve Switchyard SSH.
+
+        Do not include passwords, private keys, device credentials, or sensitive terminal output. Redact production hostnames and addresses where they are not needed to reproduce the problem. Report security vulnerabilities privately through [GitHub Security Advisories](https://github.com/SpawnInsane/switchyard-ssh/security/advisories/new).
+
+  - type: checkboxes
+    id: existing-issue
+    attributes:
+      label: Existing issue check
+      description: Please search the open and closed issues before submitting a new report.
+      options:
+        - label: I searched the existing issues and did not find a duplicate.
+          required: true
+
+  - type: input
+    id: app-version
+    attributes:
+      label: Application version
+      description: Enter the version shown in the application or in the release filename.
+      placeholder: "Example: v0.1.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: installation-method
+    attributes:
+      label: Installation method
+      options:
+        - Downloaded installer from GitHub Releases
+        - Built from source
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: platform-version
+    attributes:
+      label: Operating system version
+      description: Include the distribution and release for Linux.
+      placeholder: "Example: Windows 11 24H2, macOS 15.2, Ubuntu 24.04"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection type
+      description: Required only when the problem involves a session.
+      options:
+        - SSH
+        - SFTP
+        - Telnet
+        - Raw TCP
+        - Local shell
+        - Serial console
+        - Not related to a session
+
+  - type: input
+    id: device-type
+    attributes:
+      label: Device or remote host
+      description: Optional. Name the vendor and model when the problem depends on the equipment or its terminal emulation.
+      placeholder: "Example: Cisco Catalyst 9300, Juniper SRX, Ubuntu 24.04 server"
+
+  - type: dropdown
+    id: affected-area
+    attributes:
+      label: Affected area
+      multiple: true
+      options:
+        - Application window or workspace layout
+        - Session Manager, device library, or folders
+        - SSH connection or authentication
+        - Telnet or raw TCP transport
+        - SFTP or file transfer
+        - Terminal rendering, emulation, or input
+        - Logon automation or expect/send steps
+        - Logging, transcripts, or print transcript
+        - Command library, command window, or button bar
+        - Keyword highlighting
+        - Local shell, serial console, or scratchpad
+        - Known hosts or credential vault
+        - Command line or headless switches
+        - Installation, startup, or release artifact
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: current-behavior
+    attributes:
+      label: Current behavior
+      description: Describe what happened, including any visible error messages.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: Expected behavior
+      description: Describe what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction-steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest reliable sequence that triggers the problem.
+      value: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: How often does this happen?
+      options:
+        - Every time
+        - Often
+        - Sometimes
+        - Once
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Paste only relevant output and remove passwords, keys, tokens, usernames, and private addresses.
+      render: shell
+
+  - type: textarea
+    id: additional-context
+    attributes:
+      label: Additional context
+      description: Add screenshots, recordings, OpenSSH configuration details, or anything else that may help reproduce the problem.
+
+  - type: checkboxes
+    id: sensitive-data
+    attributes:
+      label: Sensitive information
+      options:
+        - label: I removed passwords, private keys, and other credentials from this report and its attachments.
+          required: true

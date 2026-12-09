@@ -17,3 +17,4 @@
 - Add printable transcripts and `--list-sessions`, `--export`, and `--import` command-line switches with name/folder filters.
 - Allow jump-host chains and multiple TCP forwards per device.
 - Add frontend unit tests with Vitest and extend the README and security policy for the new features.
+- Add issue templates for bug reports and feature requests.
