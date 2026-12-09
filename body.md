@@ -7,3 +7,4 @@
 - Right-click in Session Manager to create, rename, move, or delete nested folders. Move folders with a destination picker or Cut and Paste.
 - Select saved sessions and folders with Shift-click or Alt-click. Drag selections between folders or reorder siblings in Manual order.
 - Right-click saved sessions, folders, tabs, terminal output, and saved commands for actions and editing. Review commands and clipboard input for the selected terminal before sending.
+- Add issue templates for bug reports and feature requests.
