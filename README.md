@@ -27,6 +27,15 @@ Run the frontend unit tests with `npm test` and the backend tests with `cargo te
 
 Use **Tools → Connection defaults** to prefill SSH options and terminal preferences in Quick connect and new profiles. Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Telnet and raw TCP are built into Switchyard SSH; Telnet negotiates terminal type and window size, so resizing the window reaches the device. Profiles can specify identity and certificate paths, jump hosts (a comma-separated chain is allowed), keepalives, compression, agent and X11 forwarding, a SOCKS port, and TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
 
+## Updates
+
+The status bar shows the installed version in the bottom-right corner. Select it, or **Tools → Check for updates**, to ask GitHub for the newest published release of this repository. **New version available** appears under the version when a newer release exists.
+
+- Update checks contact `https://api.github.com/repos/SpawnInsane/switchyard-ssh/releases`. Nothing else is sent, and only release metadata is read.
+- **Check for updates when Switchyard SSH starts** is on by default. Turn it off in the updates dialog to check only on demand.
+- **Include pre-release and release-candidate versions** opts into `vX.Y.Z-rc.N` builds. Leave it off to follow stable releases only.
+- Switchyard SSH never downloads or runs an installer by itself. Select **Open release page** to download the installer for your platform from GitHub.
+
 ## Work with sessions
 
 - Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the session. Right-click terminal output to copy, review a clipboard paste, find text, or open the command library for that terminal.
