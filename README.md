@@ -91,6 +91,8 @@ Changes flow through three branches:
 2. `develop` merges into `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
 3. `pre-release` merges into `main`, which publishes the stable release.
 
+The `pre-release` → `main` release pull request also gets an advisory AI review when the `OPENROUTER_API_KEY` repository secret is set; `OPENROUTER_MODEL` (repository variable) picks the OpenRouter model and defaults to `openrouter/auto`. The review is a comment, not a required check.
+
 All three branches are protected: changes land through pull requests, commits must be signed, and force pushes are rejected. The **Branch flow** check is required, so `develop` only accepts feature branches, `pre-release` only accepts `develop`, and `main` only accepts `pre-release`. The release workflows keep the only bypass so they can commit version metadata and reset release notes.
 
 See [repository setup](.github/SETUP.md) for the version automation and release secrets.
