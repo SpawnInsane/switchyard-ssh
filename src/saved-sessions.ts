@@ -1,6 +1,6 @@
 import { bindContextMenu, openContextMenu, type ContextAction } from "./context-menu";
 import {
-  deviceFolders, devicesIn, folderPath, orderedEntries, withinFolder,
+  deviceFolders, devicesIn, folderPath, folderPaths, orderedEntries, withinFolder,
   type DeviceFolder, type DeviceLibraryState,
 } from "./device-library";
 import type { Profile } from "./desktop";
@@ -39,6 +39,8 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   const moveError = get("session-move-error");
   const search = get<HTMLInputElement>("device-search");
   const refresh = get<HTMLButtonElement>("refresh-devices");
+  const expandAll = get<HTMLButtonElement>("expand-all-folders");
+  const collapseAll = get<HTMLButtonElement>("collapse-all-folders");
   const formDialog = get<HTMLDialogElement>("device-folder-dialog");
   const form = get<HTMLFormElement>("device-folder-form");
   const name = get<HTMLInputElement>("device-folder-name");
@@ -119,6 +121,24 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     persist();
     render();
     entries.get(entry.key)?.button.focus();
+  }
+
+  /** Opens or closes every folder and subfolder at once. */
+  function setAllFolders(open: boolean) {
+    const paths = folderPaths(tree(""));
+    if (open) for (const path of paths) collapsed.delete(path);
+    else for (const path of paths) collapsed.add(path);
+    persist();
+    render();
+  }
+
+  /** Opens or closes one folder from the context menu. */
+  function toggleFolderEntry(path: string) {
+    if (collapsed.has(path)) collapsed.delete(path);
+    else collapsed.add(path);
+    persist();
+    render();
+    entries.get(`folder:${path}`)?.button.focus();
   }
 
   function showError(node: HTMLElement, error: unknown = "") {
@@ -337,6 +357,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   function render() {
     const root = tree(search.value);
     const searching = Boolean(search.value.trim());
+    expandAll.disabled = collapseAll.disabled = searching;
     entries.clear();
     listing.replaceChildren();
     if (!root.devices.length && !root.folders.size) {
@@ -460,6 +481,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
           entries.get(entry.key)?.button.focus();
         } },
         ...pasteAction(path),
+        { label: collapsed.has(path) ? "Expand folder" : "Collapse folder", disabled: Boolean(search.value.trim()), run: () => toggleFolderEntry(path) },
         { label: "Delete folder…", run: () => confirmFolderDeletion(path) },
       ]);
     }
@@ -569,6 +591,8 @@ export function bindSavedSessions(actions: SavedSessionActions) {
       refresh.disabled = false;
     }
   });
+  expandAll.addEventListener("click", () => setAllFolders(true));
+  collapseAll.addEventListener("click", () => setAllFolders(false));
   get("add-device-folder").addEventListener("click", () => openForm(""));
   function confirmFolderDeletion(path: string) {
     const folder = findFolder(path);

@@ -3,3 +3,4 @@
 - Keep the Session Manager in the order you set: the sort selector is gone, and sessions and folders stay where you drop them. Use drag and drop, or **Move up** and **Move down** in the right-click menu, to arrange them.
 - Resize the Session Manager by dragging its right edge, double-click the edge or press **Enter** on it to restore the default width, and minimize the whole panel to a narrow rail from the toolbar.
 - Switch the Session Manager to a compact list that shows only session names, so more sessions fit on screen at once. The width, compact list, and minimized panel are remembered between launches.
+- Expand or collapse every folder and subfolder from the Session Manager toolbar, or toggle one folder at a time from its right-click menu.

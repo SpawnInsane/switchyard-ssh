@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { orderedEntries } from "./device-library";
+import { deviceFolders, folderPaths, orderedEntries } from "./device-library";
+import type { Profile } from "./desktop";
 import { clampWidth, parseLayout, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "./sidebar-layout";
 
 describe("session manager width", () => {
@@ -53,5 +54,21 @@ describe("manual session order", () => {
     const numbered = ["server10", "Server2", "server1"].map((name) => ({ name }));
     const empty = { folders: [], collapsed: [], order: {} };
     expect(orderedEntries(numbered, id, empty, "/").map((entry) => entry.name)).toEqual(["server1", "Server2", "server10"]);
+  });
+});
+
+describe("folder tree paths", () => {
+  const profile = (id: string, group: string) =>
+    ({ id, name: id, host: "10.0.0.1", username: "", port: null, group, protocol: "ssh" } as unknown as Profile);
+
+  it("lists every folder and subfolder, parents before children", () => {
+    const tree = deviceFolders([profile("a", "Core/Edge"), profile("b", "Storage")], ["Empty"]);
+    const paths = folderPaths(tree);
+    expect(paths).toEqual(["Empty", "Core", "Core/Edge", "Storage"]);
+    expect(paths.indexOf("Core")).toBeLessThan(paths.indexOf("Core/Edge"));
+  });
+
+  it("returns nothing for a flat library", () => {
+    expect(folderPaths(deviceFolders([profile("a", "")]))).toEqual([]);
   });
 });
