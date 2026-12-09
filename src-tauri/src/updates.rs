@@ -9,9 +9,14 @@ use std::cmp::Ordering;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tauri::AppHandle;
+use tauri_plugin_updater::UpdaterExt;
 
 const RELEASES_URL: &str = "https://api.github.com/repos/SpawnInsane/switchyard-ssh/releases?per_page=50";
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/SpawnInsane/switchyard-ssh/releases/";
+const STABLE_MANIFEST: &str = "https://github.com/SpawnInsane/switchyard-ssh/releases/latest/download/latest.json";
+const RELEASE_DOWNLOAD: &str = "https://github.com/SpawnInsane/switchyard-ssh/releases/download";
 
 #[derive(Debug, Deserialize, PartialEq)]
 struct Release {
@@ -189,6 +194,102 @@ pub fn open_release_page(url: String) -> Result<(), String> {
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| "Could not open the release page in a browser.".to_string())
 }
 
+/// Progress reported while an in-place update installs.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", tag = "event")]
+pub enum InstallProgress {
+    Started { version: String },
+    Downloading { chunk: u64, total: Option<u64> },
+    Installing { version: String },
+}
+
+fn valid_tag(tag: &str) -> bool {
+    parse_version(tag).is_some()
+        && tag.chars().all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+}
+
+fn manifest_endpoint(tag: Option<&str>) -> Result<tauri::Url, String> {
+    let address = match tag {
+        Some(tag) if valid_tag(tag) => format!("{RELEASE_DOWNLOAD}/{tag}/latest.json"),
+        Some(_) => return Err("GitHub returned a release tag this app cannot use.".into()),
+        None => STABLE_MANIFEST.to_string(),
+    };
+    tauri::Url::parse(&address).map_err(|_| "Could not build the update download address.".to_string())
+}
+
+fn newest_release_tag(releases: &[Release]) -> Option<&str> {
+    releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| parse_version(&release.tag_name).map(|version| (version, release.tag_name.as_str())))
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, tag)| tag)
+}
+
+/// Download and install the newest release after the operator confirms it.
+///
+/// The package is verified against the updater public key before it runs.
+/// Windows restarts the app once the installer launches; macOS and Linux
+/// return so the operator can restart with [`restart_app`].
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    include_prereleases: bool,
+    progress: Channel<InstallProgress>,
+) -> Result<String, String> {
+    let endpoint = if include_prereleases {
+        let releases = fetch_releases().await?;
+        let tag = newest_release_tag(&releases)
+            .ok_or_else(|| "GitHub has no published release to install.".to_string())?
+            .to_string();
+        manifest_endpoint(Some(&tag))?
+    } else {
+        manifest_endpoint(None)?
+    };
+
+    let updater = app
+        .updater_builder()
+        .endpoints(vec![endpoint])
+        .and_then(|builder| builder.build())
+        .map_err(|_| "Could not prepare the update installer.".to_string())?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|_| "Could not read the published update manifest.".to_string())?
+    else {
+        return Err("Switchyard SSH is already up to date.".into());
+    };
+
+    let version = update.version.clone();
+    let _ = progress.send(InstallProgress::Started { version: version.clone() });
+    let download_progress = progress.clone();
+    let install_progress = progress.clone();
+    let installed = version.clone();
+    update
+        .download_and_install(
+            move |chunk, total| {
+                let _ = download_progress.send(InstallProgress::Downloading {
+                    chunk: chunk as u64,
+                    total,
+                });
+            },
+            move || {
+                let _ = install_progress.send(InstallProgress::Installing {
+                    version: installed.clone(),
+                });
+            },
+        )
+        .await
+        .map_err(|error| format!("Could not install the update: {error}"))?;
+    Ok(version)
+}
+
+/// Restart into a freshly installed version on macOS and Linux.
+#[tauri::command]
+pub fn restart_app(app: AppHandle) {
+    app.restart();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,6 +336,25 @@ mod tests {
     fn picks_the_highest_newer_release_regardless_of_listing_order() {
         let releases = vec![release("v0.2.0", false, false), release("v0.10.0", false, false), release("v0.9.0", false, false)];
         assert_eq!(select_update(&releases, "v0.1.0", false).map(|r| r.tag_name.as_str()), Some("v0.10.0"));
+    }
+
+    #[test]
+    fn builds_manifest_addresses_per_channel() {
+        assert_eq!(manifest_endpoint(None).unwrap().as_str(), STABLE_MANIFEST);
+        assert_eq!(
+            manifest_endpoint(Some("v0.2.0-rc.1")).unwrap().as_str(),
+            "https://github.com/SpawnInsane/switchyard-ssh/releases/download/v0.2.0-rc.1/latest.json"
+        );
+        assert!(manifest_endpoint(Some("latest")).is_err());
+        assert!(manifest_endpoint(Some("../../etc/passwd")).is_err());
+        assert!(manifest_endpoint(Some("v0.2.0?x=1")).is_err());
+    }
+
+    #[test]
+    fn newest_tag_ignores_drafts() {
+        let releases = vec![release("v0.3.0", false, true), release("v0.2.0-rc.2", true, false), release("v0.2.0", false, false)];
+        assert_eq!(newest_release_tag(&releases), Some("v0.2.0"));
+        assert_eq!(newest_release_tag(&[]), None);
     }
 
     #[test]

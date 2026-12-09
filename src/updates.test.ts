@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeUpdate, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
 
 const release = (overrides: Partial<UpdateInfo> = {}): UpdateInfo => ({
   tag: "v0.2.0",
@@ -33,6 +33,14 @@ describe("update presentation", () => {
   it("keeps release notes readable and bounded", () => {
     expect(notesPreview("<!-- hidden -->\n- one\n\n\n\n- two  \n")).toBe("- one\n\n- two");
     expect(notesPreview("x".repeat(20), 10)).toBe("xxxxxxxxxx…");
+  });
+
+  it("reports download progress with and without a total size", () => {
+    expect(downloadProgress(0, 100)).toEqual({ percent: 0, text: "Downloading… 0%" });
+    expect(downloadProgress(42, 100)).toEqual({ percent: 42, text: "Downloading… 42%" });
+    expect(downloadProgress(150, 100)).toEqual({ percent: 100, text: "Downloading… 100%" });
+    expect(downloadProgress(2 * 1024 * 1024, null)).toEqual({ percent: null, text: "Downloading… 2.0 MB" });
+    expect(downloadProgress(-5, 0).percent).toBeNull();
   });
 
   it("formats the publish date", () => {

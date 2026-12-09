@@ -46,6 +46,16 @@ export function notesPreview(notes: string, limit = 1200): string {
   return characters.length > limit ? `${characters.slice(0, limit).join("").trimEnd()}…` : text;
 }
 
+/** Turn downloaded byte counts into a progress percentage and status line. */
+export function downloadProgress(received: number, total: number | null | undefined): { percent: number | null; text: string } {
+  const bytes = Math.max(0, received);
+  if (!total || total <= 0) {
+    return { percent: null, text: `Downloading… ${(bytes / (1024 * 1024)).toFixed(1)} MB` };
+  }
+  const percent = Math.min(100, Math.round((bytes / total) * 100));
+  return { percent, text: `Downloading… ${percent}%` };
+}
+
 export function publishedLabel(value: string | null): string {
   if (!value) return "";
   const date = new Date(value);

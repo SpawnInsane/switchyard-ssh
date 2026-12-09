@@ -25,6 +25,7 @@ fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(ssh::Sessions::default())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
@@ -64,6 +65,8 @@ fn main() {
             ssh::set_session_logging,
             updates::check_for_update,
             updates::open_release_page,
+            updates::install_update,
+            updates::restart_app,
         ])
         .run(tauri::generate_context!())
         .expect("could not launch Switchyard SSH");

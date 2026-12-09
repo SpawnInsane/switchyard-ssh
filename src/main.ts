@@ -18,7 +18,7 @@ import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
-import { describeUpdate, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
 import versionInfo from "./version.json";
 import { bindKnownHosts } from "./known-hosts";
 import { defaultLogSettings } from "./desktop";
@@ -1395,6 +1395,7 @@ const updateVersion = element("update-version");
 const updatePublished = element("update-published");
 const updateNotes = element("update-notes");
 const updateOpenButton = element<HTMLButtonElement>("update-open");
+const updateInstallButton = element<HTMLButtonElement>("update-install");
 const updateAuto = element<HTMLInputElement>("update-auto");
 const updatePrereleases = element<HTMLInputElement>("update-prereleases");
 const appVersionButton = element<HTMLButtonElement>("app-version");
@@ -1419,6 +1420,7 @@ function showUpdate(info: UpdateInfo | null) {
   availableUpdate = info;
   appVersionNote.hidden = !info;
   updateOpenButton.disabled = !info;
+  updateInstallButton.disabled = !info || !desktop.isDesktop();
   updateResult.hidden = !info;
   if (!info) return;
   updateVersion.textContent = `${info.tag}${info.prerelease ? " · pre-release" : ""}`;
@@ -1470,6 +1472,83 @@ for (const input of [updateAuto, updatePrereleases]) {
     if (channelChanged && updateDialog.open) void checkForUpdates(false);
   });
 }
+
+const installDialog = element<HTMLDialogElement>("update-install-dialog");
+const installMessage = element("update-install-message");
+const installProgress = element("update-install-progress");
+const installBar = element<HTMLProgressElement>("update-download");
+const installStatus = element("update-install-status");
+const installError = element("update-install-error");
+const installConfirmButton = element<HTMLButtonElement>("update-install-confirm");
+const installCancelButton = element<HTMLButtonElement>("update-install-cancel");
+let installingUpdate = false;
+
+updateInstallButton.addEventListener("click", () => {
+  if (!availableUpdate) return;
+  installMessage.textContent = `Download and install ${availableUpdate.tag}? Switchyard SSH will verify the download against its update key, install it, and restart.`;
+  installProgress.hidden = true;
+  installBar.value = 0;
+  installBar.max = 100;
+  installStatus.textContent = "";
+  installError.textContent = "";
+  installError.hidden = true;
+  installConfirmButton.disabled = false;
+  installCancelButton.disabled = false;
+  installingUpdate = false;
+  installDialog.showModal();
+});
+
+installCancelButton.addEventListener("click", () => {
+  if (!installingUpdate) installDialog.close();
+});
+
+installConfirmButton.addEventListener("click", async () => {
+  if (!availableUpdate || installingUpdate) return;
+  installingUpdate = true;
+  installConfirmButton.disabled = true;
+  installCancelButton.disabled = true;
+  installProgress.hidden = false;
+  installError.hidden = true;
+  installStatus.textContent = "Starting the download…";
+  const target = availableUpdate.tag;
+  let received = 0;
+  let installing = false;
+  try {
+    await desktop.installUpdate(updatePreferences.prereleases, (event) => {
+      if (event.event === "started") {
+        installStatus.textContent = `Downloading ${event.version ?? target}…`;
+      } else if (event.event === "downloading") {
+        received += event.chunk ?? 0;
+        const progress = downloadProgress(received, event.total);
+        if (progress.percent === null) {
+          installBar.removeAttribute("value");
+        } else {
+          installBar.max = 100;
+          installBar.value = progress.percent;
+        }
+        installStatus.textContent = progress.text;
+      } else if (event.event === "installing") {
+        installing = true;
+        installBar.value = installBar.max;
+        installStatus.textContent = "Installing… Switchyard SSH will restart when the update is applied.";
+      }
+    });
+    installStatus.textContent = "Update installed. Restarting…";
+    message(`Installed ${target}.`);
+    window.setTimeout(() => void desktop.restartApp(), 1_200);
+  } catch (error) {
+    // Windows exits the app while its installer runs, so a dropped call is expected.
+    if (installing) {
+      installStatus.textContent = "Installing… Switchyard SSH will restart when the update is applied.";
+      return;
+    }
+    installError.textContent = errorMessage(error);
+    installError.hidden = false;
+    installConfirmButton.disabled = false;
+    installCancelButton.disabled = false;
+    installingUpdate = false;
+  }
+});
 if (desktop.isDesktop() && updatePreferences.auto) {
   window.setTimeout(() => void checkForUpdates(false), 4_000);
 }

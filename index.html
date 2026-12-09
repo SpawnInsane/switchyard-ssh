@@ -418,7 +418,23 @@
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button secondary" data-dismiss="update-dialog">Close</button>
-        <button type="button" class="button primary" id="update-open" disabled>Open release page</button>
+        <button type="button" class="button secondary" id="update-open" disabled>Release page</button>
+        <button type="button" class="button primary" id="update-install" disabled>Install update</button>
+      </div></footer>
+    </dialog>
+    <dialog id="update-install-dialog" aria-labelledby="update-install-title">
+      <header class="dialog-header"><h2 id="update-install-title">Install update</h2></header>
+      <div class="dialog-fields">
+        <p id="update-install-message"></p>
+        <div id="update-install-progress" hidden>
+          <progress id="update-download" max="100" value="0"></progress>
+          <p class="update-current" id="update-install-status" role="status"></p>
+        </div>
+        <p class="form-error" id="update-install-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="update-install-cancel">Cancel</button>
+        <button type="button" class="button primary" id="update-install-confirm">Install and restart</button>
       </div></footer>
     </dialog>
     <dialog id="paste-dialog" aria-labelledby="paste-title">

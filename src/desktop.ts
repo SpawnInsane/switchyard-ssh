@@ -13,6 +13,25 @@ export function openReleasePage(url: string): Promise<void> {
   return invoke("open_release_page", { url });
 }
 
+export interface UpdateProgress {
+  event: "started" | "downloading" | "installing";
+  version?: string;
+  chunk?: number;
+  total?: number | null;
+}
+
+export function installUpdate(includePrereleases: boolean, onProgress: (progress: UpdateProgress) => void): Promise<string> {
+  if (!isTauri()) throw new Error("Open the desktop app to install updates.");
+  const progress = new Channel<UpdateProgress>();
+  progress.onmessage = onProgress;
+  return invoke("install_update", { includePrereleases, progress });
+}
+
+export function restartApp(): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to restart.");
+  return invoke("restart_app");
+}
+
 export interface ExpectSend {
   expect: string;
   send: string;
