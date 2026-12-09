@@ -1,6 +1,6 @@
 # Switchyard SSH
 
-Switchyard SSH is a desktop workspace for managing routers, switches, firewalls, and other hosts over SSH. It runs on Windows, macOS, and Linux and uses the system OpenSSH client for SSH and SFTP. The desktop backend is written in Rust with Tauri 2, and the TypeScript frontend uses xterm.js.
+Switchyard SSH is a desktop workspace for managing routers, switches, firewalls, and other hosts over SSH, Telnet, or raw TCP. It runs on Windows, macOS, and Linux and uses the system OpenSSH client for SSH and SFTP. The desktop backend is written in Rust with Tauri 2, and the TypeScript frontend uses xterm.js.
 
 ## Run from source
 
@@ -11,20 +11,20 @@ npm ci
 npm run tauri dev
 ```
 
-To build desktop packages for your current platform, run `npm run tauri build`. See the [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for platform requirements.
+Run the frontend unit tests with `npm test` and the backend tests with `cargo test` in `src-tauri`. To build desktop packages for your current platform, run `npm run tauri build`. See the [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for platform requirements.
 
 ## Connect and organize devices
 
-- **Quick connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Select **SFTP** to start a separate file transfer session. Saved devices also have an SFTP button. Select **Save to device library** in Quick connect to create a profile and connect in one step.
+- **Quick connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Choose **SSH**, **SFTP**, **Telnet**, or **Raw TCP**. Select **Save to device library** in Quick connect to create a profile and connect in one step.
 - In the **Session Manager** sidebar, right-click the heading or blank space to create a top-level folder. Right-click any folder to add a subfolder, rename it, or move it. **Cut folder** and **Paste folder** also move a branch. **Delete folder** asks for confirmation before removing the folder and the saved devices inside it.
 - Click a session or folder to select it. **Shift-click** selects the visible range. **Alt-click**, **Ctrl-click**, or **Command-click** toggles individual items. Drag the selection onto a folder, or onto the **Session Manager** heading to move it to the top level. In **Manual order**, drag sessions above or below a sibling, or drop folders along the top or bottom edge of a sibling to reorder them.
 - Right-click a saved session or selection to connect, open SFTP, edit settings, move it, or export redacted profiles. **Shift+F10** opens the menu from the keyboard.
 - Double-click a saved session or press **Enter** on it to connect. Click a folder’s arrow to expand or collapse it.
 - **Add device** saves a named connection. Use a folder path such as `Lab / Switches` or create folders from the sidebar. Folder actions can connect all devices in a folder and its subfolders.
-- Search by name, folder, host, username, or description. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
-- **Manage devices** lets you open multiple profiles or change their description, folder, username, or port in bulk. **Export selected** shares just the selected profiles and omits usernames, key paths, and jump hosts by default. **Tools → Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, `group`, and `description`. Use **Tools → Export devices** to save a JSON backup.
+- Search by name, folder, host, username, description, or protocol. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
+- **Manage devices** lets you open multiple profiles or change their description, folder, username, or port in bulk. **Export selected** shares just the selected profiles and omits usernames, key paths, and jump hosts by default. **Tools → Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, `group`, `description`, and `protocol` (`ssh`, `sftp`, `telnet`, or `raw`). Use **Tools → Export devices** to save a JSON backup.
 
-Use **Tools → Connection defaults** to prefill SSH options and terminal preferences in Quick connect and new profiles. Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Profiles can specify identity and certificate paths, jump hosts, keepalives, compression, agent and X11 forwarding, and SOCKS or TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
+Use **Tools → Connection defaults** to prefill SSH options and terminal preferences in Quick connect and new profiles. Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Telnet and raw TCP are built into Switchyard SSH; Telnet negotiates terminal type and window size, so resizing the window reaches the device. Profiles can specify identity and certificate paths, jump hosts (a comma-separated chain is allowed), keepalives, compression, agent and X11 forwarding, a SOCKS port, and TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
 
 ## Work with sessions
 
@@ -35,6 +35,35 @@ Use **Tools → Connection defaults** to prefill SSH options and terminal prefer
 - **Tools** opens local shells and serial consoles, searches terminal output, inspects received bytes, saves transcripts, and opens a scratchpad. The serial console needs operating-system access to the selected port.
 - **Tools → Command library** organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending. Multiline clipboard pastes also open a review dialog.
 - **Tools → Start session log** records terminal output on demand. Select **Log file** in the status bar to see its path. Logs can contain commands or sensitive values echoed by the remote terminal.
+- **Command window** sends typed text or a saved command to the active session, the visible sessions, or every open session. It keeps a local history of what was sent.
+- **Button bar** holds reusable buttons that send text to a chosen scope. Add, edit, or remove buttons from the button bar editor.
+- **Tools → Print transcript** opens the active transcript as a printable page in your default viewer.
+- **Tools → Keyword highlighting** keeps named keyword sets. Enabled sets colour matched text in every open terminal; each rule can set a colour, bold, and case sensitivity.
+- **Tools → Known hosts** lists `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and can remove an entry. Removal leaves an audit comment instead of silently dropping the line.
+
+## Automate logon and logging
+
+Each saved device can carry logon actions and logging settings.
+
+- **Initial command** is sent after the session connects. Enable **Send a carriage return after connecting** when the device needs an extra Enter first.
+- **Expect / send steps** run in order against incoming output. Write one step per line as `expect => send`, optionally followed by `:: milliseconds` for the step timeout (100–60000, default 30 seconds). `\r` and `\n` are accepted in responses. Steps stop at the first timeout and report it in the terminal.
+- **Logging** selects raw bytes or screen text, an optional file-name template (`%h` is the host; date tokens such as `%Y%m%d` work), timestamping, midnight rollover, unique names, and append mode. File names cannot contain folders or control characters; logs are written to the app log directory with owner-only permissions where the platform supports it. Logging starts automatically when **Start logging on connect** is enabled.
+
+## Terminal emulation
+
+Devices and quick connections can select an emulation: xterm with 256 colours (default), xterm, VT100, VT102, VT220, VT320, ANSI, SCO ANSI, the Linux console, and a dumb terminal. The selection sets the `TERM` value for SSH and the negotiated terminal type for Telnet. TN3270, Wyse, and TVI emulations are not implemented; use a client that supports them for those devices.
+
+## Command line
+
+The desktop app starts with no arguments. Headless switches operate on the same device library:
+
+```sh
+switchyard-ssh --list-sessions
+switchyard-ssh --export devices.json --include 'Lab/*' --exclude '*scratch*'
+switchyard-ssh --import devices.json
+```
+
+Filters match a device name, folder, or `folder/name` and support `*` and `?`. Exports never include passwords or local vault references. Set `SWITCHYARD_CONFIG_DIR` to point the headless switches at another device library. Run the executable from a terminal on Windows to see output.
 
 ## Save credentials
 

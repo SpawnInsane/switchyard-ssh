@@ -1,9 +1,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod askpass;
+mod cli;
 mod exports;
+mod known_hosts;
+mod logging;
 mod profiles;
 mod ssh;
+mod telnet;
 mod vault;
 
 use tauri::{Manager, WindowEvent};
@@ -11,6 +15,11 @@ use tauri::{Manager, WindowEvent};
 fn main() {
     if askpass::is_helper() {
         std::process::exit(if askpass::run_helper().is_ok() { 0 } else { 1 });
+    }
+    // `--export`, `--import` and `--list-sessions` run headlessly; no flags
+    // starts the desktop workspace.
+    if let Some(code) = cli::run_from_args(std::env::args().skip(1).collect()) {
+        std::process::exit(code);
     }
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -39,8 +48,12 @@ fn main() {
             vault::save_credential,
             vault::delete_credential,
             exports::save_text,
+            exports::open_printable,
+            known_hosts::list_known_hosts,
+            known_hosts::remove_known_host,
             ssh::validate_endpoint,
             ssh::start_session,
+            ssh::start_network_session,
             ssh::list_serial_ports,
             ssh::start_serial_session,
             ssh::write_session,

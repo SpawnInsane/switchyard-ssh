@@ -9,7 +9,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-use crate::ssh::Endpoint;
+use crate::ssh::{Endpoint, SessionKind};
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +18,9 @@ pub struct ProfileFields {
     #[serde(default)]
     description: String,
     group: String,
+    /// Transport the device opens with: ssh, sftp, telnet or raw.
+    #[serde(default)]
+    protocol: SessionKind,
     #[serde(flatten)]
     endpoint: Endpoint,
 }
@@ -45,9 +48,75 @@ impl ProfileFields {
         {
             return Err("Use a group of up to 60 characters and avoid control characters.".into());
         }
+        if !matches!(
+            self.protocol,
+            SessionKind::Ssh | SessionKind::Sftp | SessionKind::Telnet | SessionKind::Raw
+        ) {
+            return Err("Choose SSH, SFTP, Telnet, or Raw TCP for a saved device.".into());
+        }
         self.endpoint = self.endpoint.validated()?;
         Ok(self)
     }
+
+    fn secret_free(&self) -> Self {
+        let mut fields = self.clone();
+        fields.endpoint.credential_id = None;
+        fields
+    }
+}
+
+/// Name/folder filters for batch export, mirroring SecureCRT's INCLUDE/EXCLUDE.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionFilter {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl SessionFilter {
+    pub fn matches(&self, fields: &ProfileFields) -> bool {
+        let name = fields.name.to_lowercase();
+        let group = fields.group.to_lowercase();
+        let path = if group.is_empty() {
+            name.clone()
+        } else {
+            format!("{group}/{name}")
+        };
+        let hit = |pattern: &str| {
+            let pattern = pattern.to_lowercase();
+            glob(&pattern, &name) || glob(&pattern, &group) || glob(&pattern, &path)
+        };
+        (self.include.is_empty() || self.include.iter().any(|pattern| hit(pattern)))
+            && !self.exclude.iter().any(|pattern| hit(pattern))
+    }
+}
+
+/// Case-insensitive `*` / `?` glob match used by the session filters.
+pub fn glob(pattern: &str, value: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
+    let value: Vec<char> = value.chars().flat_map(char::to_lowercase).collect();
+    let (mut p, mut v) = (0, 0);
+    let mut star: Option<usize> = None;
+    let mut mark = 0;
+    while v < value.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == value[v]) {
+            p += 1;
+            v += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            mark = v;
+            p += 1;
+        } else if let Some(position) = star {
+            p = position + 1;
+            mark += 1;
+            v = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -128,7 +197,7 @@ impl Profiles {
         }
     }
 
-    fn write(&self, profiles: &[Profile]) -> Result<(), String> {
+    pub(crate) fn write(&self, profiles: &[Profile]) -> Result<(), String> {
         fn persist(file: &Path, profiles: &[Profile]) -> Result<(), Box<dyn std::error::Error>> {
             let directory = file.parent().ok_or("Profile directory unavailable")?;
             fs::create_dir_all(directory)?;
@@ -165,6 +234,111 @@ impl Profiles {
         self.write(&profiles)?;
         Ok(profiles)
     }
+
+    /// Validate and merge entries, skipping duplicates. Returns the store and
+    /// the number of devices that were actually added.
+    fn import_entries(&self, entries: Vec<ProfileFields>) -> Result<(Vec<Profile>, usize), String> {
+        if entries.len() > 5000 {
+            return Err("Import up to 5,000 devices at a time.".into());
+        }
+        let entries = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut entry)| {
+                // Vault references only apply to this installation.
+                entry.endpoint.credential_id = None;
+                entry
+                    .validated()
+                    .map_err(|err| format!("Device {}: {err}", index + 1))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut profiles = self.read()?;
+        let before = profiles.len();
+        for fields in entries {
+            if !profiles
+                .iter()
+                .any(|entry| entry.fields.secret_free() == fields)
+            {
+                profiles.push(Profile {
+                    id: Uuid::new_v4(),
+                    fields,
+                });
+            }
+        }
+        let added = profiles.len() - before;
+        if added > 0 {
+            self.write(&profiles)?;
+        }
+        Ok((profiles, added))
+    }
+
+    /// Write selected devices to a version-1 backup without any local secrets.
+    pub fn export_backup(&self, path: &Path, filter: &SessionFilter) -> Result<usize, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let devices = self
+            .read()?
+            .iter()
+            .filter(|profile| filter.matches(&profile.fields))
+            .map(|profile| profile.fields.secret_free())
+            .collect::<Vec<_>>();
+        let count = devices.len();
+        let document = serde_json::json!({ "version": 1, "devices": devices });
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or("Choose a folder for the export.")?;
+        let mut temporary = NamedTempFile::new_in(directory)
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        serde_json::to_writer_pretty(&mut temporary, &document)
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        temporary
+            .write_all(b"\n")
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        temporary
+            .persist(path)
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        Ok(count)
+    }
+
+    /// Import a version-1 backup. Returns `(added, skipped)`.
+    pub fn import_backup(&self, path: &Path) -> Result<(usize, usize), String> {
+        let bytes = fs::read(path).map_err(|err| format!("Could not read the backup: {err}"))?;
+        let backup: Backup = serde_json::from_slice(&bytes)
+            .map_err(|_| "Choose a Switchyard device backup with version 1.".to_string())?;
+        if backup.version != 1 {
+            return Err("Choose a Switchyard device backup with version 1.".into());
+        }
+        let total = backup.devices.len();
+        let (_, added) = self.import_entries(backup.devices)?;
+        Ok((added, total - added))
+    }
+
+    /// One line per device: `folder/name`, transport and host, sorted by name.
+    pub fn summarize(&self) -> Result<Vec<String>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut lines = self
+            .read()?
+            .iter()
+            .map(|profile| {
+                let fields = &profile.fields;
+                let path = if fields.group.is_empty() {
+                    fields.name.clone()
+                } else {
+                    format!("{}/{}", fields.group, fields.name)
+                };
+                format!("{path}\t{}\t{}", fields.protocol.label(), fields.endpoint.host)
+            })
+            .collect::<Vec<_>>();
+        lines.sort_by_key(|line| line.to_lowercase());
+        Ok(lines)
+    }
+}
+
+#[derive(Deserialize)]
+struct Backup {
+    version: u32,
+    devices: Vec<ProfileFields>,
 }
 
 #[tauri::command]
@@ -412,39 +586,7 @@ pub fn import_profiles(
     store: tauri::State<'_, Profiles>,
     entries: Vec<ProfileFields>,
 ) -> Result<Vec<Profile>, String> {
-    if entries.len() > 5000 {
-        return Err("Import up to 5,000 devices at a time.".into());
-    }
-    let entries = entries
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut entry)| {
-            // Vault references only apply to this installation.
-            entry.endpoint.credential_id = None;
-            entry
-                .validated()
-                .map_err(|err| format!("Device {}: {err}", index + 1))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
-    let mut profiles = store.read()?;
-    let count = profiles.len();
-    for fields in entries {
-        if !profiles.iter().any(|entry| {
-            let mut existing = entry.fields.clone();
-            existing.endpoint.credential_id = None;
-            existing == fields
-        }) {
-            profiles.push(Profile {
-                id: Uuid::new_v4(),
-                fields,
-            });
-        }
-    }
-    if profiles.len() != count {
-        store.write(&profiles)?;
-    }
-    Ok(profiles)
+    store.import_entries(entries).map(|(profiles, _)| profiles)
 }
 
 #[cfg(test)]

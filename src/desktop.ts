@@ -2,13 +2,57 @@ import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 
 export { isTauri as isDesktop };
 
+export interface ExpectSend {
+  expect: string;
+  send: string;
+  timeoutMs?: number | null;
+}
+
+export interface LogonActions {
+  initialCommand: string;
+  sendInitialCarriageReturn: boolean;
+  expectSend: ExpectSend[];
+}
+
+export type LogMode = "raw" | "screen";
+
+export interface LogSettings {
+  mode: LogMode;
+  filename: string;
+  startOnConnect: boolean;
+  timestamp: boolean;
+  midnightRollover: boolean;
+  uniqueName: boolean;
+  append: boolean;
+}
+
+export const defaultLogSettings = (): LogSettings => ({
+  mode: "raw",
+  filename: "",
+  startOnConnect: false,
+  timestamp: false,
+  midnightRollover: false,
+  uniqueName: true,
+  append: false,
+});
+
 export interface Endpoint {
   host: string;
   username: string;
   port: number | null;
   options?: SshOptions;
   terminal?: DeviceTerminalPreferences;
+  logon?: LogonActions;
+  logging?: LogSettings;
   credentialId?: string | null;
+}
+
+export interface KnownHost {
+  line: number;
+  hosts: string;
+  keyType: string;
+  fingerprint: string | null;
+  hashed: boolean;
 }
 
 export interface Credential {
@@ -33,7 +77,7 @@ export function deleteCredential(id: string): Promise<Credential[]> {
 
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
-export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "linux";
+export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";
 
 export interface DeviceTerminalPreferences {
   theme?: TerminalTheme | null;
@@ -55,9 +99,10 @@ export interface SshOptions {
   forwardAgent: boolean;
   forwardX11: boolean;
   tcpForward?: TcpForward | null;
+  forwards?: TcpForward[];
 }
 
-interface TcpForward {
+export interface TcpForward {
   direction: "local" | "remote";
   listenPort: number;
   targetHost: string;
@@ -68,6 +113,7 @@ export interface ProfileFields extends Endpoint {
   description?: string;
   name: string;
   group: string;
+  protocol?: SessionKind;
 }
 
 export interface Profile extends ProfileFields {
@@ -81,7 +127,7 @@ export interface ProfileEdit {
   port?: { mode: "default" } | { mode: "explicit"; value: number };
 }
 
-export type SessionKind = "ssh" | "sftp" | "local" | "serial";
+export type SessionKind = "ssh" | "sftp" | "local" | "serial" | "telnet" | "raw";
 export interface SerialOptions {
   port: string;
   baud: number;
@@ -216,6 +262,9 @@ export async function startSession(
   if (!isTauri()) throw new Error("Open the desktop app to start a terminal session.");
   const output = new Channel<SessionEvent>(onEvent);
   if (kind === "serial") return invoke("start_serial_session", { options: serial, output });
+  if (kind === "telnet" || kind === "raw") {
+    return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
+  }
   return invoke("start_session", { endpoint, kind, useVault, profileId, ...size, output });
 }
 
@@ -235,8 +284,30 @@ export function closeSession(id: string): Promise<void> {
   return invoke("close_session", { id });
 }
 
-export function setLogging(id: string, enabled: boolean): Promise<string | null> {
-  return invoke("set_session_logging", { id, enabled });
+export function setLogging(id: string, enabled: boolean, settings?: LogSettings): Promise<string | null> {
+  return invoke("set_session_logging", { id, enabled, settings: settings ?? null });
+}
+
+export function listKnownHosts(): Promise<KnownHost[]> {
+  return isTauri() ? invoke("list_known_hosts") : Promise.resolve([]);
+}
+
+export function removeKnownHost(line: number): Promise<KnownHost[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to edit known hosts.");
+  return invoke("remove_known_host", { line });
+}
+
+export async function printTranscript(text: string): Promise<boolean> {
+  if (isTauri()) return invoke("open_printable", { text });
+  const view = window.open("", "_blank", "width=900,height=700");
+  if (!view) throw new Error("Allow pop-ups to print this transcript.");
+  view.document.title = "Switchyard transcript";
+  const pre = view.document.createElement("pre");
+  pre.textContent = text;
+  pre.style.cssText = "font: 12px/1.45 monospace; white-space: pre-wrap; padding: 16px;";
+  view.document.body.append(pre);
+  view.print();
+  return true;
 }
 
 export async function importProfiles(entries: ProfileFields[]): Promise<Profile[]> {
