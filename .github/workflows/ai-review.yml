@@ -17,8 +17,10 @@ concurrency:
 jobs:
   review:
     name: AI review
-    # Review the release promotion only: pre-release -> main. Fork pull requests
+    # Reviews the release promotion (pre-release -> main). Fork pull requests
     # never receive repository secrets, and drafts are not reviewed yet.
+    # Every new commit on the pull request triggers a fresh review; a commit
+    # that was already reviewed is skipped.
     if: >-
       github.base_ref == 'main' &&
       github.head_ref == 'pre-release' &&
@@ -31,6 +33,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Test the review helper
+        run: node .github/scripts/ai-review.test.cjs
+
       - name: Collect the pull request diff
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -40,10 +45,13 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/auto' }}
+          AI_REVIEW_ENFORCE: ${{ vars.AI_REVIEW_ENFORCE || '1' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_DIFF_FILE: ${{ runner.temp }}/pull-request.diff
         run: node .github/scripts/ai-review.cjs
