@@ -91,6 +91,8 @@ Changes flow through three branches:
 2. `develop` merges into `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
 3. `pre-release` merges into `main`, which publishes the stable release.
 
+All three branches are protected: changes land through pull requests, commits must be signed, and force pushes are rejected. The **Branch flow** check is required, so `develop` only accepts feature branches, `pre-release` only accepts `develop`, and `main` only accepts `pre-release`. The release workflows keep the only bypass so they can commit version metadata and reset release notes.
+
 See [repository setup](.github/SETUP.md) for the version automation and release secrets.
 
 Releases also need the `TAURI_SIGNING_PRIVATE_KEY` repository secret: the updater private key that signs installers and the `latest.json` manifest. Without it the installer build fails rather than publishing an update that cannot be verified.

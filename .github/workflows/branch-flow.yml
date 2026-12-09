@@ -1,0 +1,33 @@
+name: Branch flow
+
+on:
+  pull_request:
+    branches:
+      - develop
+      - pre-release
+      - main
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Branch flow
+    runs-on: ubuntu-latest
+    steps:
+      # Runs from the pull request merge commit, which always contains the
+      # checker as soon as develop does. Pinning to the base commit would make
+      # the first develop -> pre-release pull request impossible to merge.
+      - name: Check out the pull request merge
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Verify develop -> pre-release -> main
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: bash .github/scripts/check-branch-flow.sh
