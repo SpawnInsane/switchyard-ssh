@@ -1,0 +1,17 @@
+version: 2
+
+updates:
+  # Dependency update pull requests land on develop so every dependency
+  # change follows develop -> pre-release -> main like any other commit.
+  - package-ecosystem: "npm"
+    directory: "/"
+    target-branch: "develop"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 5
+    groups:
+      development-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "minor"
+          - "patch"
