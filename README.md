@@ -89,7 +89,7 @@ Saved passwords require a direct SSH or SFTP connection and an OpenSSH client wi
 Changes flow through three branches:
 
 1. Pull requests merge into `develop`.
-2. `develop` merges into `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
+2. `develop` merges into `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers. While an open `pre-release` → `main` pull request is waiting, that merge does **not** cut a new release candidate: the pre-release build stops at the version decision, so the release being promoted stays frozen. Finish or close the release pull request to start a new candidate.
 3. `pre-release` merges into `main`, which publishes the stable release.
 
 The `pre-release` → `main` release pull request gets an AI review when the `OPENROUTER_API_KEY` repository secret is set; `OPENROUTER_MODEL` (repository variable) picks the OpenRouter model and defaults to `openrouter/auto`. The review is submitted as a GitHub review: blocking findings arrive as **changes requested** and fail the required `AI review` check, so the merge stays blocked until a newer commit is reviewed and cleaned up. Every new commit triggers a fresh review, the previous bot review is dismissed, and a commit that was already reviewed is skipped. Set `AI_REVIEW_ENFORCE=0` (repository variable) to keep the job advisory.
