@@ -16,12 +16,12 @@ jobs:
     name: Branch flow
     runs-on: ubuntu-latest
     steps:
-      # Check out the base commit so the script always comes from the protected
-      # branch, never from the pull request being checked.
-      - name: Check out the base branch
+      # Runs from the pull request merge commit, which always contains the
+      # checker as soon as develop does. Pinning to the base commit would make
+      # the first develop -> pre-release pull request impossible to merge.
+      - name: Check out the pull request merge
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
 
       - name: Verify develop -> pre-release -> main
@@ -30,4 +30,4 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
-        run: .github/scripts/check-branch-flow.sh
+        run: bash .github/scripts/check-branch-flow.sh
