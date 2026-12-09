@@ -1,4 +1,5 @@
-import type { DeviceTerminalPreferences, Endpoint, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
+import type { DeviceTerminalPreferences, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
+import { parseSecureCrtExport } from "./securecrt";
 
 export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
@@ -22,6 +23,7 @@ export interface Snapshot {
   name: string;
   layout: Layout;
   sessions: SessionDescriptor[];
+  startup?: boolean;
 }
 
 export const keys = {
@@ -29,7 +31,10 @@ export const keys = {
   snapshots: "switchyard-snapshots-v1",
   notes: "switchyard-notes-v1",
   reopen: "switchyard-reopen-devices-v1",
+  defaults: "switchyard-connection-defaults-v1",
   deviceLibrary: "switchyard-device-library-v1",
+  keywords: "switchyard-keywords-v1",
+  updates: "switchyard-updates-v1",
 };
 
 export function readStored<T>(key: string, initial: T): T {
@@ -115,7 +120,64 @@ export function readTerminalPreferences(value: unknown): DeviceTerminalPreferenc
     columns: integer("columns", data.columns, 2, 1000),
     rows: integer("rows", data.rows, 1, 500),
     cursor: choice("cursor", data.cursor, ["bar", "block", "underline"] as const),
-    term: choice("type", data.term, ["xterm-256color", "xterm", "vt100", "linux"] as const),
+    term: choice("type", data.term, ["xterm-256color", "xterm", "vt100", "vt102", "vt220", "vt320", "ansi", "scoansi", "linux", "dumb"] as const),
+  };
+}
+
+const protocolIds = ["ssh", "sftp", "telnet", "raw"] as const;
+
+function readProtocol(value: unknown): ProfileFields["protocol"] {
+  if (value == null || value === "") return "ssh";
+  const found = protocolIds.find((id) => id === value);
+  if (!found) throw new Error("Choose a protocol of SSH, SFTP, Telnet, or Raw TCP.");
+  return found;
+}
+
+function readLogon(value: unknown): NonNullable<ProfileFields["logon"]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid logon actions.");
+  }
+  const data = value as Record<string, unknown>;
+  if (data.initialCommand != null && typeof data.initialCommand !== "string") {
+    throw new Error("Invalid logon command.");
+  }
+  if (data.expectSend != null && !Array.isArray(data.expectSend)) {
+    throw new Error("Invalid logon steps.");
+  }
+  const steps = (data.expectSend ?? []) as unknown[];
+  if (steps.length > 32) throw new Error("Use at most 32 logon steps.");
+  return {
+    initialCommand: String(data.initialCommand ?? ""),
+    sendInitialCarriageReturn: data.sendInitialCarriageReturn === true,
+    expectSend: steps.map((step) => {
+      if (typeof step !== "object" || step === null) throw new Error("Invalid logon step.");
+      const entry = step as Record<string, unknown>;
+      if (typeof entry.expect !== "string" || typeof entry.send !== "string") {
+        throw new Error("Invalid logon step.");
+      }
+      return {
+        expect: entry.expect,
+        send: entry.send,
+        timeoutMs: typeof entry.timeoutMs === "number" ? entry.timeoutMs : null,
+      };
+    }),
+  };
+}
+
+function readLogging(value: unknown): NonNullable<ProfileFields["logging"]> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error("Invalid logging settings.");
+  }
+  const data = value as Record<string, unknown>;
+  const mode = data.mode === "screen" ? "screen" : "raw";
+  return {
+    mode,
+    filename: typeof data.filename === "string" ? data.filename.slice(0, 120) : "",
+    startOnConnect: data.startOnConnect === true,
+    timestamp: data.timestamp === true,
+    midnightRollover: data.midnightRollover === true,
+    uniqueName: data.uniqueName !== false,
+    append: data.append === true,
   };
 }
 
@@ -125,13 +187,16 @@ function readBackupDevice(entry: unknown): ProfileFields {
     throw new Error("Each device needs a host.");
   }
   const fields = entry as Record<string, unknown>;
-  for (const key of ["name", "username", "group"]) {
+  for (const key of ["name", "username", "group", "description"]) {
     if (fields[key] != null && typeof fields[key] !== "string") throw new Error(`Invalid device ${key}.`);
   }
   const host = entry.host.trim();
   const device: ProfileFields = { host, name: String(fields.name ?? "").trim() || host, group: String(fields.group ?? "").trim(),
-    username: String(fields.username ?? "").trim(), port: profilePort(fields.port) };
+    protocol: readProtocol(fields.protocol), username: String(fields.username ?? "").trim(), port: profilePort(fields.port) };
+  if (typeof fields.description === "string") device.description = fields.description.trim();
   if (fields.terminal != null) device.terminal = readTerminalPreferences(fields.terminal);
+  if (fields.logon != null) device.logon = readLogon(fields.logon);
+  if (fields.logging != null) device.logging = readLogging(fields.logging);
   if (fields.options == null) return device;
   if (typeof fields.options !== "object" || Array.isArray(fields.options)) throw new Error("Invalid SSH options.");
   const options = fields.options as Partial<SshOptions>;
@@ -143,8 +208,19 @@ function readBackupDevice(entry: unknown): ProfileFields {
   } };
 }
 
+export function buildDeviceBackup(profiles: readonly Profile[], redact = false): string {
+  const devices = profiles.map(({ id: _id, credentialId: _credentialId, username, options, ...fields }) => {
+    if (!redact) return { ...fields, username, options };
+    if (!options) return fields;
+    const { identityFile: _identity, certificateFile: _certificate, jumpHost: _jump, ...transferable } = options;
+    return { ...fields, options: transferable };
+  });
+  return JSON.stringify({ version: 1, devices }, null, 2);
+}
+
 export function parseDevices(text: string, filename: string): ProfileFields[] {
   const content = text.replace(/^\uFEFF/, "");
+  if (filename.toLowerCase().endsWith(".xml")) return parseSecureCrtExport(content);
   if (filename.toLowerCase().endsWith(".json")) {
     const backup: unknown = JSON.parse(content);
     if (typeof backup !== "object" || backup === null || !("devices" in backup)
@@ -160,6 +236,6 @@ export function parseDevices(text: string, filename: string): ProfileFields[] {
   return rows.map((row, index) => {
     if (row.length !== columns.length) throw new Error(`Device row ${index + 2} has the wrong number of columns.`);
     const get = (column: string) => row[lookup(column)]?.trim() ?? "";
-    return readBackupDevice({ host: get("host"), name: get("name"), username: get("username"), group: get("group"), port: get("port") });
+    return readBackupDevice({ host: get("host"), name: get("name"), username: get("username"), group: get("group"), port: get("port"), protocol: get("protocol"), description: get("description") });
   });
 }

@@ -1,6 +1,70 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import type { UpdateInfo } from "./updates";
 
 export { isTauri as isDesktop };
+
+export function checkForUpdate(current: string, includePrereleases: boolean): Promise<UpdateInfo | null> {
+  if (!isTauri()) throw new Error("Open the desktop app to check for updates.");
+  return invoke("check_for_update", { current, includePrereleases });
+}
+
+export function openReleasePage(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open a release page.");
+  return invoke("open_release_page", { url });
+}
+
+export interface UpdateProgress {
+  event: "started" | "downloading" | "installing";
+  version?: string;
+  chunk?: number;
+  total?: number | null;
+}
+
+export function installUpdate(includePrereleases: boolean, onProgress: (progress: UpdateProgress) => void): Promise<string> {
+  if (!isTauri()) throw new Error("Open the desktop app to install updates.");
+  const progress = new Channel<UpdateProgress>();
+  progress.onmessage = onProgress;
+  return invoke("install_update", { includePrereleases, progress });
+}
+
+export function restartApp(): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to restart.");
+  return invoke("restart_app");
+}
+
+export interface ExpectSend {
+  expect: string;
+  send: string;
+  timeoutMs?: number | null;
+}
+
+export interface LogonActions {
+  initialCommand: string;
+  sendInitialCarriageReturn: boolean;
+  expectSend: ExpectSend[];
+}
+
+export type LogMode = "raw" | "screen";
+
+export interface LogSettings {
+  mode: LogMode;
+  filename: string;
+  startOnConnect: boolean;
+  timestamp: boolean;
+  midnightRollover: boolean;
+  uniqueName: boolean;
+  append: boolean;
+}
+
+export const defaultLogSettings = (): LogSettings => ({
+  mode: "raw",
+  filename: "",
+  startOnConnect: false,
+  timestamp: false,
+  midnightRollover: false,
+  uniqueName: true,
+  append: false,
+});
 
 export interface Endpoint {
   host: string;
@@ -8,7 +72,17 @@ export interface Endpoint {
   port: number | null;
   options?: SshOptions;
   terminal?: DeviceTerminalPreferences;
+  logon?: LogonActions;
+  logging?: LogSettings;
   credentialId?: string | null;
+}
+
+export interface KnownHost {
+  line: number;
+  hosts: string;
+  keyType: string;
+  fingerprint: string | null;
+  hashed: boolean;
 }
 
 export interface Credential {
@@ -33,7 +107,7 @@ export function deleteCredential(id: string): Promise<Credential[]> {
 
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
-export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "linux";
+export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";
 
 export interface DeviceTerminalPreferences {
   theme?: TerminalTheme | null;
@@ -55,9 +129,10 @@ export interface SshOptions {
   forwardAgent: boolean;
   forwardX11: boolean;
   tcpForward?: TcpForward | null;
+  forwards?: TcpForward[];
 }
 
-interface TcpForward {
+export interface TcpForward {
   direction: "local" | "remote";
   listenPort: number;
   targetHost: string;
@@ -65,8 +140,10 @@ interface TcpForward {
 }
 
 export interface ProfileFields extends Endpoint {
+  description?: string;
   name: string;
   group: string;
+  protocol?: SessionKind;
 }
 
 export interface Profile extends ProfileFields {
@@ -74,12 +151,13 @@ export interface Profile extends ProfileFields {
 }
 
 export interface ProfileEdit {
+  description?: string;
   group?: string;
   username?: string;
   port?: { mode: "default" } | { mode: "explicit"; value: number };
 }
 
-export type SessionKind = "ssh" | "sftp" | "local" | "serial";
+export type SessionKind = "ssh" | "sftp" | "local" | "serial" | "telnet" | "raw";
 export interface SerialOptions {
   port: string;
   baud: number;
@@ -129,6 +207,7 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
   }
   const next = profiles.map((profile) => selected.has(profile.id) ? {
     ...profile,
+    description: edit.description?.trim() ?? profile.description,
     group: edit.group?.trim() ?? profile.group,
     username: edit.username?.trim() ?? profile.username,
     port: edit.port ? edit.port.mode === "explicit" ? edit.port.value : null : profile.port,
@@ -137,12 +216,52 @@ export async function updateProfiles(ids: string[], edit: ProfileEdit): Promise<
   return next;
 }
 
+const normalizedFolder = (value: string) => value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
+
+export async function moveProfileEntries(folders: string[], ids: string[], destination: string): Promise<Profile[]> {
+  if (isTauri()) return invoke("move_profile_entries", { folders, ids, destination });
+  const selected = new Set(ids);
+  const profiles = await listProfiles();
+  if (profiles.filter(({ id }) => selected.has(id)).length !== selected.size) {
+    throw new Error("A selected session no longer exists.");
+  }
+  const moves = folders.map((from) => {
+    const name = from.split("/").at(-1);
+    return { from, to: destination ? `${destination}/${name}` : name };
+  });
+  const next = profiles.map((profile) => {
+    const group = normalizedFolder(profile.group);
+    const folder = moves.find(({ from }) => group === from || group.startsWith(`${from}/`));
+    if (folder) return { ...profile, group: folder.to + group.slice(folder.from.length) };
+    return selected.has(profile.id) ? { ...profile, group: destination } : profile;
+  });
+  localStorage.setItem(previewKey, JSON.stringify(next));
+  return next;
+}
+
+export async function deleteProfileFolder(path: string, expectedIds: string[]): Promise<Profile[]> {
+  if (isTauri()) return invoke("delete_profile_folder", { path, expectedIds });
+  const folder = normalizedFolder(path);
+  if (!folder) throw new Error("Choose a folder to delete.");
+  const profiles = await listProfiles();
+  const matching = profiles.filter(({ group }) => {
+    const current = normalizedFolder(group);
+    return current === folder || current.startsWith(`${folder}/`);
+  });
+  const ids = new Set(expectedIds);
+  if (matching.length !== ids.size || matching.some(({ id }) => !ids.has(id))) {
+    throw new Error("Folder contents changed. Review the folder and try again.");
+  }
+  const next = profiles.filter(({ id }) => !ids.has(id));
+  localStorage.setItem(previewKey, JSON.stringify(next));
+  return next;
+}
+
 export async function renameProfileFolder(from: string, to: string): Promise<Profile[]> {
   if (isTauri()) return invoke("rename_profile_folder", { from, to });
-  const normalize = (value: string) => value.split("/").map((part) => part.trim()).filter(Boolean).join("/");
   const profiles = await listProfiles();
   const next = profiles.map((profile) => {
-    const path = normalize(profile.group);
+    const path = normalizedFolder(profile.group);
     if (path === to || path.startsWith(`${to}/`)) throw new Error("A folder already exists at the destination.");
     if (path !== from && !path.startsWith(`${from}/`)) return profile;
     const group = to + path.slice(from.length);
@@ -151,6 +270,14 @@ export async function renameProfileFolder(from: string, to: string): Promise<Pro
   });
   localStorage.setItem(previewKey, JSON.stringify(next));
   return next;
+}
+
+export async function validateEndpoint(endpoint: Endpoint): Promise<Endpoint> {
+  if (isTauri()) return invoke("validate_endpoint", { endpoint });
+  if (endpoint.username.startsWith("-") || !/^[a-z0-9_.@-]*$/i.test(endpoint.username)) {
+    throw new Error("Enter a valid SSH username.");
+  }
+  return endpoint;
 }
 
 export async function startSession(
@@ -165,6 +292,9 @@ export async function startSession(
   if (!isTauri()) throw new Error("Open the desktop app to start a terminal session.");
   const output = new Channel<SessionEvent>(onEvent);
   if (kind === "serial") return invoke("start_serial_session", { options: serial, output });
+  if (kind === "telnet" || kind === "raw") {
+    return invoke("start_network_session", { options: { endpoint, kind }, ...size, output });
+  }
   return invoke("start_session", { endpoint, kind, useVault, profileId, ...size, output });
 }
 
@@ -184,8 +314,30 @@ export function closeSession(id: string): Promise<void> {
   return invoke("close_session", { id });
 }
 
-export function setLogging(id: string, enabled: boolean): Promise<string | null> {
-  return invoke("set_session_logging", { id, enabled });
+export function setLogging(id: string, enabled: boolean, settings?: LogSettings): Promise<string | null> {
+  return invoke("set_session_logging", { id, enabled, settings: settings ?? null });
+}
+
+export function listKnownHosts(): Promise<KnownHost[]> {
+  return isTauri() ? invoke("list_known_hosts") : Promise.resolve([]);
+}
+
+export function removeKnownHost(line: number): Promise<KnownHost[]> {
+  if (!isTauri()) throw new Error("Open the desktop app to edit known hosts.");
+  return invoke("remove_known_host", { line });
+}
+
+export async function printTranscript(text: string): Promise<boolean> {
+  if (isTauri()) return invoke("open_printable", { text });
+  const view = window.open("", "_blank", "width=900,height=700");
+  if (!view) throw new Error("Allow pop-ups to print this transcript.");
+  view.document.title = "Switchyard transcript";
+  const pre = view.document.createElement("pre");
+  pre.textContent = text;
+  pre.style.cssText = "font: 12px/1.45 monospace; white-space: pre-wrap; padding: 16px;";
+  view.document.body.append(pre);
+  view.print();
+  return true;
 }
 
 export async function importProfiles(entries: ProfileFields[]): Promise<Profile[]> {

@@ -1,6 +1,6 @@
 # Switchyard SSH
 
-Switchyard SSH is a desktop workspace for managing routers, switches, firewalls, and other hosts over SSH. It runs on Windows, macOS, and Linux and uses the system OpenSSH client for SSH and SFTP. The desktop backend is written in Rust with Tauri 2, and the TypeScript frontend uses xterm.js.
+Switchyard SSH is a desktop workspace for managing routers, switches, firewalls, and other hosts over SSH, Telnet, or raw TCP. It runs on Windows, macOS, and Linux and uses the system OpenSSH client for SSH and SFTP. The desktop backend is written in Rust with Tauri 2, and the TypeScript frontend uses xterm.js.
 
 ## Run from source
 
@@ -11,30 +11,93 @@ npm ci
 npm run tauri dev
 ```
 
-To build desktop packages for your current platform, run `npm run tauri build`. See the [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for platform requirements.
+Run the frontend unit tests with `npm test` and the backend tests with `cargo test` in `src-tauri`. To build desktop packages for your current platform, run `npm run tauri build`. See the [Tauri packaging and signing guide](https://v2.tauri.app/distribute/) for platform requirements.
 
 ## Connect and organize devices
 
-- **Quick connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Select **SFTP** to start a separate file transfer session. Saved devices also have an SFTP button.
+- **Quick connect** opens a one-time connection using a hostname, IP address, or OpenSSH config alias. Choose **SSH**, **SFTP**, **Telnet**, or **Raw TCP**. Select **Save to device library** in Quick connect to create a profile and connect in one step.
+- In the **Session Manager** sidebar, right-click the heading or blank space to create a top-level folder. Right-click any folder to add a subfolder, rename it, or move it. **Cut folder** and **Paste folder** also move a branch. **Delete folder** asks for confirmation before removing the folder and the saved devices inside it.
+- Click a session or folder to select it. **Shift-click** selects the visible range. **Alt-click**, **Ctrl-click**, or **Command-click** toggles individual items. Drag the selection onto a folder, or onto the **Session Manager** heading to move it to the top level. In **Manual order**, drag sessions above or below a sibling, or drop folders along the top or bottom edge of a sibling to reorder them. The desktop window turns off the operating system file-drop handler so that these in-app drags reach the webview on Windows; use **Tools → Import devices** rather than dropping files on the window.
+- Right-click a saved session or selection to connect, open SFTP, edit settings, move it, or export redacted profiles. **Shift+F10** opens the menu from the keyboard.
+- Double-click a saved session or press **Enter** on it to connect. Click a folder’s arrow to expand or collapse it.
 - **Add device** saves a named connection. Use a folder path such as `Lab / Switches` or create folders from the sidebar. Folder actions can connect all devices in a folder and its subfolders.
-- Search by name, folder, host, or username. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
-- **Manage devices** lets you open multiple profiles or change their folder, username, or port in bulk. **Tools → Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, and `group`. Use **Tools → Export devices** to save a JSON backup.
+- Search by name, folder, host, username, description, or protocol. End a search with `/` to match folders. Use the sort control to switch between alphabetical, natural, and manual ordering.
+- **Migrating from SecureCRT**: **Tools → Import devices** also reads a SecureCRT **Tools → Export Settings** XML file. Session and folder names, SSH, SFTP, Telnet, and raw TCP transports, hosts, usernames, ports, descriptions, identity file paths, and session jump hosts carry over; identity paths written as `${VDS_SSH_DATA_PATH}` become `~/`. RDP, serial, local shell, and SecureCRT template sessions are skipped, passwords and vault entries are never imported, empty folders are not created, and folder paths longer than 60 characters keep their deepest folders. Settings exports up to 32 MB import in one step.
+- **Manage devices** lets you open multiple profiles or change their description, folder, username, or port in bulk. **Export selected** shares just the selected profiles and omits usernames, key paths, and jump hosts by default. **Tools → Import devices** accepts a Switchyard JSON backup or CSV/TSV with a header row. The `host` column is required. Optional columns are `name`, `username`, `port`, `group`, `description`, and `protocol` (`ssh`, `sftp`, `telnet`, or `raw`). Use **Tools → Export devices** to save a JSON backup.
 
-Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Profiles can specify identity and certificate paths, jump hosts, keepalives, compression, agent and X11 forwarding, and SOCKS or TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
+Use **Tools → Connection defaults** to prefill SSH options and terminal preferences in Quick connect and new profiles. Leave **Username** and **Port** blank to use OpenSSH configuration or defaults. Telnet and raw TCP are built into Switchyard SSH; Telnet negotiates terminal type and window size, so resizing the window reaches the device. Profiles can specify identity and certificate paths, jump hosts (a comma-separated chain is allowed), keepalives, compression, agent and X11 forwarding, a SOCKS port, and TCP forwards. App-configured forward listeners request loopback binding. OpenSSH configuration can supply additional forwarding rules. Verify unknown host fingerprints against a trusted source before accepting them in the terminal.
+
+## Updates
+
+The status bar shows the installed version in the bottom-right corner. Select it, or **Tools → Check for updates**, to ask GitHub for the newest published release of this repository. **New version available** appears under the version when a newer release exists.
+
+- Update checks contact `https://api.github.com/repos/SpawnInsane/switchyard-ssh/releases`. Nothing else is sent, and only release metadata is read.
+- **Check for updates when Switchyard SSH starts** is on by default. Turn it off in the updates dialog to check only on demand.
+- **Include pre-release and release-candidate versions** opts into `vX.Y.Z-rc.N` builds. Leave it off to follow stable releases only.
+- **Install update** downloads the signed installer for your platform, verifies it against the update key built into the app, installs it in place, and restarts Switchyard SSH. It only runs after you confirm the download; nothing is downloaded or executed before that.
+- **Release page** opens the GitHub release for a manual download instead.
+- Each release publishes a signed `latest.json` next to the installers. Releases published before in-place updates existed have no manifest, so those builds offer only the release page.
 
 ## Work with sessions
 
-- Use **Layout** to switch between tabs, columns, and rows. **Active sessions** lets you filter sessions, disconnect or close them in bulk, and save snapshots of sessions and layout. Disconnecting keeps the output visible, while reconnecting starts a fresh terminal.
+- Right-click a tab to clone, disconnect, reconnect, rename, save, or edit the session. Right-click terminal output to copy, review a clipboard paste, find text, or open the command library for that terminal.
+- Use **Layout** to switch between tabs, columns, and rows. **Active sessions** lets you filter sessions, disconnect, reconnect, or close them in bulk, and clone or reorder a selected session. Disconnecting keeps the output visible. Reconnecting or cloning starts a fresh terminal.
+- **Workspace snapshots** save your session definitions and tab or tile layout. Enter a new name to save, rename, or duplicate a snapshot. Select **Replace from current** to capture the current sessions and layout under the selected snapshot name. Select **Open on startup** to make that snapshot take precedence over reopening the last saved device tabs.
 - **Tools → Terminal settings** can reopen saved SSH and SFTP device tabs at startup. This is off by default. Device and Quick connect terminal preferences can override appearance, scrollback, terminal size, and the SSH `TERM` value.
 - **Tools** opens local shells and serial consoles, searches terminal output, inspects received bytes, saves transcripts, and opens a scratchpad. The serial console needs operating-system access to the selected port.
-- **Tools → Command library** organizes reusable commands into folders and supports JSON backup and import. Review and edit a command in the composer before sending it. Multiline clipboard pastes also open a review dialog.
+- **Tools → Command library** organizes reusable commands into folders and supports JSON backup and import. Right-click a saved command to review, edit, duplicate, or remove it. The composer shows the target terminal before sending. Multiline clipboard pastes also open a review dialog.
 - **Tools → Start session log** records terminal output on demand. Select **Log file** in the status bar to see its path. Logs can contain commands or sensitive values echoed by the remote terminal.
+- **Command window** sends typed text or a saved command to the active session, the visible sessions, or every open session. It keeps a local history of what was sent.
+- **Button bar** holds reusable buttons that send text to a chosen scope. Add, edit, or remove buttons from the button bar editor.
+- **Tools → Print transcript** opens the active transcript as a printable page in your default viewer.
+- **Tools → Keyword highlighting** keeps named keyword sets. Enabled sets colour matched text in every open terminal; each rule can set a colour, bold, and case sensitivity.
+- **Tools → Known hosts** lists `~/.ssh/known_hosts` with key type and SHA-256 fingerprint, and can remove an entry. Removal leaves an audit comment instead of silently dropping the line.
+
+## Automate logon and logging
+
+Each saved device can carry logon actions and logging settings.
+
+- **Initial command** is sent after the session connects. Enable **Send a carriage return after connecting** when the device needs an extra Enter first.
+- **Expect / send steps** run in order against incoming output. Write one step per line as `expect => send`, optionally followed by `:: milliseconds` for the step timeout (100–60000, default 30 seconds). `\r` and `\n` are accepted in responses. Steps stop at the first timeout and report it in the terminal.
+- **Logging** selects raw bytes or screen text, an optional file-name template (`%h` is the host; date tokens such as `%Y%m%d` work), timestamping, midnight rollover, unique names, and append mode. File names cannot contain folders or control characters; logs are written to the app log directory with owner-only permissions where the platform supports it. Logging starts automatically when **Start logging on connect** is enabled.
+
+## Terminal emulation
+
+Devices and quick connections can select an emulation: xterm with 256 colours (default), xterm, VT100, VT102, VT220, VT320, ANSI, SCO ANSI, the Linux console, and a dumb terminal. The selection sets the `TERM` value for SSH and the negotiated terminal type for Telnet. TN3270, Wyse, and TVI emulations are not implemented; use a client that supports them for those devices.
+
+## Command line
+
+The desktop app starts with no arguments. Headless switches operate on the same device library:
+
+```sh
+switchyard-ssh --list-sessions
+switchyard-ssh --export devices.json --include 'Lab/*' --exclude '*scratch*'
+switchyard-ssh --import devices.json
+```
+
+Filters match a device name, folder, or `folder/name` and support `*` and `?`. Exports never include passwords or local vault references. Set `SWITCHYARD_CONFIG_DIR` to point the headless switches at another device library. Run the executable from a terminal on Windows to see output.
 
 ## Save credentials
 
 Open **Tools → Credential vault**, then select a saved login in the device editor. A username on the saved login takes precedence over the device username. Passwords are stored in the operating system credential store. Linux requires an unlocked Secret Service, macOS uses Keychain, and Windows uses Credential Manager. Device backups omit passwords and local vault references.
 
-Saved passwords require a direct SSH or SFTP connection, a trusted host key, and an OpenSSH client with `SSH_ASKPASS` support. Use **Connect manually** or **Quick connect** when verifying a new host key or connecting through jump hosts, keyboard-interactive authentication, or MFA.
+Saved passwords require a direct SSH or SFTP connection and an OpenSSH client with `SSH_ASKPASS` support. On first connection, compare the fingerprint in the host key dialog with a trusted source before selecting **Trust host key**. OpenSSH records the accepted key and continues the connection with the saved password. Use **Connect manually** or **Quick connect** for jump hosts, keyboard-interactive authentication, or MFA.
+
+## Repository releases
+
+Changes flow through three branches:
+
+1. Pull requests merge into `develop`.
+2. `develop` merges into `pre-release`, which publishes a release candidate (`vX.Y.Z-rc.N`) and its signed installers.
+3. `pre-release` merges into `main`, which publishes the stable release.
+
+The `pre-release` → `main` release pull request also gets an advisory AI review when the `OPENROUTER_API_KEY` repository secret is set; `OPENROUTER_MODEL` (repository variable) picks the OpenRouter model and defaults to `openrouter/auto`. The review is a comment, not a required check.
+
+All three branches are protected: changes land through pull requests, commits must be signed, and force pushes are rejected. The **Branch flow** check is required, so `develop` only accepts feature branches, `pre-release` only accepts `develop`, and `main` only accepts `pre-release`. The release workflows keep the only bypass so they can commit version metadata and reset release notes.
+
+See [repository setup](.github/SETUP.md) for the version automation and release secrets.
+
+Releases also need the `TAURI_SIGNING_PRIVATE_KEY` repository secret: the updater private key that signs installers and the `latest.json` manifest. Without it the installer build fails rather than publishing an update that cannot be verified.
 
 ## Security and license
 

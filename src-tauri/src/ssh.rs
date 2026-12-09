@@ -1,13 +1,17 @@
-use crate::{askpass::Askpass, vault::Vault};
+use crate::{
+    askpass::Askpass,
+    logging::{LogSettings, LogWriter},
+    telnet::TelnetCodec,
+    vault::Vault,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use serial2::{CharSize, FlowControl, Parity, SerialPort, Settings, StopBits};
 use std::{
     collections::HashMap,
-    fs::File,
     io::{Read, Write},
-    net::Ipv6Addr,
+    net::{Ipv6Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     path::Path,
     sync::{
         Arc, Mutex,
@@ -21,19 +25,80 @@ use uuid::Uuid;
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Endpoint {
-    host: String,
+    pub(crate) host: String,
     pub(crate) username: String,
     pub(crate) port: Option<u16>,
     #[serde(default)]
     options: SshOptions,
     #[serde(default)]
     terminal: TerminalPreferences,
+    #[serde(default)]
+    logon: LogonActions,
+    #[serde(default)]
+    logging: LogSettings,
     #[serde(
         default,
         rename = "credentialId",
         skip_serializing_if = "Option::is_none"
     )]
     pub(crate) credential_id: Option<Uuid>,
+}
+
+/// Logon automation: an optional first command plus expect/send steps.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LogonActions {
+    pub initial_command: String,
+    pub send_initial_carriage_return: bool,
+    pub expect_send: Vec<ExpectSend>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExpectSend {
+    pub expect: String,
+    pub send: String,
+    pub timeout_ms: Option<u32>,
+}
+
+const MAX_LOGON_STEPS: usize = 32;
+
+impl LogonActions {
+    fn validate(&self) -> Result<(), String> {
+        if self.initial_command.chars().count() > 4000
+            || self
+                .initial_command
+                .chars()
+                .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
+        {
+            return Err(
+                "Use a logon command of up to 4,000 characters without control characters.".into(),
+            );
+        }
+        if self.expect_send.len() > MAX_LOGON_STEPS {
+            return Err(format!("Use at most {MAX_LOGON_STEPS} logon steps."));
+        }
+        for step in &self.expect_send {
+            if step.expect.trim().is_empty() || step.expect.chars().count() > 200 {
+                return Err("Every logon step needs an expect string of up to 200 characters.".into());
+            }
+            if step.send.chars().count() > 4000
+                || step
+                    .send
+                    .chars()
+                    .any(|ch| ch.is_control() && !matches!(ch, '\r' | '\n' | '\t'))
+            {
+                return Err("Logon responses may contain up to 4,000 characters.".into());
+            }
+            if step
+                .timeout_ms
+                .is_some_and(|timeout| !(100..=60_000).contains(&timeout))
+            {
+                return Err("Logon step timeouts must be between 0.1 and 60 seconds.".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -65,7 +130,7 @@ enum CursorShape {
     Underline,
 }
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum TerminalType {
     #[serde(rename = "xterm-256color")]
@@ -73,7 +138,17 @@ enum TerminalType {
     Xterm,
     #[serde(rename = "vt100")]
     Vt100,
+    #[serde(rename = "vt102")]
+    Vt102,
+    #[serde(rename = "vt220")]
+    Vt220,
+    #[serde(rename = "vt320")]
+    Vt320,
+    Ansi,
+    #[serde(rename = "scoansi")]
+    ScoAnsi,
     Linux,
+    Dumb,
 }
 
 impl TerminalType {
@@ -82,7 +157,13 @@ impl TerminalType {
             Self::Xterm256 => "xterm-256color",
             Self::Xterm => "xterm",
             Self::Vt100 => "vt100",
+            Self::Vt102 => "vt102",
+            Self::Vt220 => "vt220",
+            Self::Vt320 => "vt320",
+            Self::Ansi => "ansi",
+            Self::ScoAnsi => "scoansi",
             Self::Linux => "linux",
+            Self::Dumb => "dumb",
         }
     }
 }
@@ -114,7 +195,10 @@ struct SshOptions {
     forward_agent: bool,
     forward_x11: bool,
     socks_port: Option<u16>,
+    /// Legacy single forward, still written by older devices.
     tcp_forward: Option<TcpForward>,
+    /// Additional local/remote forwards, applied in order.
+    forwards: Vec<TcpForward>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -133,13 +217,29 @@ enum ForwardDirection {
     Remote,
 }
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum SessionKind {
     #[default]
     Ssh,
     Sftp,
     Local,
+    /// Telnet over TCP with RFC 854 option negotiation.
+    Telnet,
+    /// Raw TCP byte pipe.
+    Raw,
+}
+
+impl SessionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ssh => "SSH",
+            Self::Sftp => "SFTP",
+            Self::Local => "Local shell",
+            Self::Telnet => "Telnet",
+            Self::Raw => "Raw TCP",
+        }
+    }
 }
 
 impl Endpoint {
@@ -158,6 +258,8 @@ impl Endpoint {
         }
         self.options.validate()?;
         self.terminal.validate()?;
+        self.logon.validate()?;
+        self.logging.validate()?;
         Ok(self)
     }
 
@@ -169,7 +271,9 @@ impl Endpoint {
         let (program, port_flag) = match kind {
             SessionKind::Ssh => (executable("ssh"), "-p"),
             SessionKind::Sftp => (executable("sftp"), "-P"),
-            SessionKind::Local => unreachable!("local sessions do not use an endpoint"),
+            SessionKind::Local | SessionKind::Telnet | SessionKind::Raw => {
+                unreachable!("this session kind does not use OpenSSH")
+            }
         };
         let mut command = CommandBuilder::new(program);
         if matches!(kind, SessionKind::Ssh) {
@@ -178,7 +282,7 @@ impl Endpoint {
         if using_vault {
             command.args([
                 "-o",
-                "StrictHostKeyChecking=yes",
+                "StrictHostKeyChecking=ask",
                 "-o",
                 "PasswordAuthentication=yes",
                 "-o",
@@ -262,6 +366,19 @@ fn is_valid_host(host: &str) -> bool {
     host.len() <= 253 && (dns || is_ipv6_destination(host))
 }
 
+/// One hop of a `-J` chain: an OpenSSH alias or hostname, optionally `user@`.
+fn valid_hop(hop: &str) -> bool {
+    let hop = hop.trim();
+    if hop.len() > 253 {
+        return false;
+    }
+    let (user, host) = match hop.split_once('@') {
+        Some((user, host)) => (Some(user), host),
+        None => (None, hop),
+    };
+    user.is_none_or(valid_username) && is_valid_host(host)
+}
+
 fn is_ipv6_destination(host: &str) -> bool {
     let (address, scope) = host
         .split_once('%')
@@ -284,16 +401,13 @@ impl SshOptions {
             }
         }
         self.jump_host = self.jump_host.trim().into();
-        // Accept one trusted OpenSSH alias. Full proxy syntax belongs in ssh_config.
+        // Accept a comma-separated chain of trusted OpenSSH aliases; full proxy
+        // syntax belongs in ssh_config.
         if !self.jump_host.is_empty()
-            && (self.jump_host.len() > 253
-                || !self.jump_host.as_bytes()[0].is_ascii_alphanumeric()
-                || !self
-                    .jump_host
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte)))
+            && (self.jump_host.len() > 1024
+                || self.jump_host.split(',').any(|hop| !valid_hop(hop)))
         {
-            return Err("Enter a hostname or OpenSSH alias for the jump host.".into());
+            return Err("Enter a hostname or OpenSSH alias for each jump host.".into());
         }
         if self
             .keep_alive
@@ -302,7 +416,14 @@ impl SshOptions {
         {
             return Err("Use a keepalive of 1–3600 seconds and a SOCKS port of 1–65535.".into());
         }
+        if self.forwards.len() > 16 {
+            return Err("Use at most 16 port forwards per device.".into());
+        }
+        let mut forwards = self.forwards.iter_mut().collect::<Vec<_>>();
         if let Some(forward) = &mut self.tcp_forward {
+            forwards.push(forward);
+        }
+        for forward in forwards {
             forward.target_host = normalize_host(&forward.target_host);
             if !is_valid_host(&forward.target_host)
                 || forward.listen_port == 0
@@ -348,7 +469,7 @@ impl SshOptions {
             if let Some(port) = self.socks_port {
                 command.args(["-D", &format!("127.0.0.1:{port}")]);
             }
-            if let Some(forward) = &self.tcp_forward {
+            for forward in self.tcp_forward.iter().chain(self.forwards.iter()) {
                 let flag = match forward.direction {
                     ForwardDirection::Local => "-L",
                     ForwardDirection::Remote => "-R",
@@ -366,7 +487,10 @@ impl SshOptions {
                     ),
                 ]);
             }
-            if self.socks_port.is_some() || self.tcp_forward.is_some() {
+            if self.socks_port.is_some()
+                || self.tcp_forward.is_some()
+                || !self.forwards.is_empty()
+            {
                 command.args(["-o", "ExitOnForwardFailure=yes"]);
             }
         }
@@ -395,19 +519,22 @@ fn local_shell() -> CommandBuilder {
     command
 }
 
-type SessionLog = Arc<Mutex<Option<(File, std::path::PathBuf)>>>;
+type SessionLog = Arc<Mutex<Option<LogWriter>>>;
 
 struct Session {
     master: Option<Box<dyn MasterPty + Send>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     stop: SessionStop,
     log: SessionLog,
+    host: String,
+    telnet: Option<Arc<Mutex<TelnetCodec>>>,
     _askpass: Option<Askpass>,
 }
 
 enum SessionStop {
     Process(Box<dyn ChildKiller + Send + Sync>),
     Serial(Arc<AtomicBool>),
+    Network(TcpStream),
 }
 
 impl SessionStop {
@@ -418,6 +545,7 @@ impl SessionStop {
                 cancelled.store(true, Ordering::Relaxed);
                 Ok(())
             }
+            Self::Network(stream) => stream.shutdown(Shutdown::Both),
         }
     }
 }
@@ -432,6 +560,11 @@ impl Sessions {
                 .stop
                 .stop()
                 .map_err(|err| format!("Could not stop the session: {err}"))?;
+            if let Ok(mut log) = session.log.lock()
+                && let Some(writer) = log.as_mut()
+            {
+                let _ = writer.flush();
+            }
         }
         Ok(())
     }
@@ -440,6 +573,11 @@ impl Sessions {
         if let Ok(mut sessions) = self.0.lock() {
             for session in sessions.values_mut() {
                 let _ = session.stop.stop();
+                if let Ok(mut log) = session.log.lock()
+                    && let Some(writer) = log.as_mut()
+                {
+                    let _ = writer.flush();
+                }
             }
         }
     }
@@ -475,6 +613,12 @@ fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
 }
 
 #[tauri::command]
+pub fn validate_endpoint(endpoint: Endpoint) -> Result<Endpoint, String> {
+    endpoint.validated()
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn start_session(
     app: tauri::AppHandle,
     endpoint: Option<Endpoint>,
@@ -487,8 +631,11 @@ pub async fn start_session(
 ) -> Result<Uuid, String> {
     let size = terminal_size(cols, rows)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let (command, askpass) = match kind {
-            SessionKind::Local => (local_shell(), None),
+        let (command, askpass, host) = match kind {
+            SessionKind::Local => (local_shell(), None, "local shell".to_owned()),
+            SessionKind::Telnet | SessionKind::Raw => {
+                return Err("Telnet and Raw sessions use the TCP transport.".into());
+            }
             _ => {
                 let mut endpoint = if use_vault {
                     let profile =
@@ -499,6 +646,7 @@ pub async fn start_session(
                     endpoint.ok_or("Enter a remote destination.")?
                 }
                 .validated()?;
+                let host = endpoint.host.clone();
                 if use_vault {
                     let id = endpoint
                         .credential_id
@@ -516,28 +664,51 @@ pub async fn start_session(
                         );
                     }
                     let mut command = endpoint.command_with_vault(kind, true);
+                    let dialog_app = app.clone();
+                    let dialog_host = endpoint.host.clone();
                     let broker = crate::askpass::attach(
                         &mut command,
                         &endpoint.username,
                         &endpoint.host,
                         password,
+                        move |prompt, timeout| {
+                            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+                            let (respond, response) = std::sync::mpsc::channel();
+                            dialog_app.dialog()
+                                .message(format!("Verify the fingerprint against a trusted source before accepting.\n\n{}", prompt.trim_end()))
+                                .title(format!("Verify SSH host key for {dialog_host}"))
+                                .kind(MessageDialogKind::Warning)
+                                .buttons(MessageDialogButtons::OkCancelCustom("Trust host key".into(), "Cancel".into()))
+                                .show(move |accepted| { let _ = respond.send(accepted); });
+                            response.recv_timeout(timeout).unwrap_or(false)
+                        },
                     )?;
-                    (command, Some(broker))
+                    (command, Some(broker), host)
                 } else {
-                    (endpoint.command(kind), None)
+                    (endpoint.command(kind), None, host)
                 }
             }
         };
-        start_process(&app.state::<Sessions>(), command, askpass, size, output)
+        start_process(
+            &app.state::<Sessions>(),
+            command,
+            askpass,
+            host,
+            size,
+            output,
+        )
     })
     .await
     .map_err(|_| "Could not start the terminal session.")?
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_process(
     state: &Sessions,
     command: CommandBuilder,
     askpass: Option<Askpass>,
+    host: String,
     size: PtySize,
     output: Channel<SessionEvent>,
 ) -> Result<Uuid, String> {
@@ -569,6 +740,8 @@ fn start_process(
             writer: Arc::new(Mutex::new(writer)),
             stop: SessionStop::Process(child.clone_killer()),
             log: log.clone(),
+            host,
+            telnet: None,
             _askpass: askpass,
         },
     );
@@ -757,6 +930,7 @@ pub fn start_serial_session(
         return Err("Close an open session before starting another.".into());
     }
     let port = options.open()?;
+    let host = format!("serial {}", options.port.trim());
     let writer = port.try_clone().map_err(|err| err.to_string())?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let log = SessionLog::default();
@@ -768,6 +942,8 @@ pub fn start_serial_session(
             writer: Arc::new(Mutex::new(Box::new(writer))),
             stop: SessionStop::Serial(cancelled.clone()),
             log: log.clone(),
+            host,
+            telnet: None,
             _askpass: None,
         },
     );
@@ -811,13 +987,145 @@ pub fn start_serial_session(
     Ok(id)
 }
 
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkOptions {
+    endpoint: Endpoint,
+    kind: SessionKind,
+}
+
+fn resolve_address(host: &str, port: u16) -> Result<SocketAddr, String> {
+    let target = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    target
+        .to_socket_addrs()
+        .map_err(|err| format!("Could not resolve {host}: {err}"))?
+        .next()
+        .ok_or_else(|| format!("{host} did not resolve to an address."))
+}
+
+/// Open a Telnet or Raw TCP session. These protocols bypass OpenSSH entirely.
+#[tauri::command]
+pub fn start_network_session(
+    state: tauri::State<'_, Sessions>,
+    options: NetworkOptions,
+    cols: u16,
+    rows: u16,
+    output: Channel<SessionEvent>,
+) -> Result<Uuid, String> {
+    terminal_size(cols, rows)?;
+    if !matches!(options.kind, SessionKind::Telnet | SessionKind::Raw) {
+        return Err("Only Telnet and Raw sessions use the TCP transport.".into());
+    }
+    let endpoint = options.endpoint.validated()?;
+    let port = endpoint.port.unwrap_or(23);
+    let term = endpoint
+        .terminal
+        .term
+        .map_or("xterm-256color", |term| term.as_str())
+        .to_owned();
+    let address = resolve_address(&endpoint.host, port)?;
+    let stream = TcpStream::connect_timeout(&address, Duration::from_secs(15))
+        .map_err(|err| format!("Could not connect to {}:{port}: {err}", endpoint.host))?;
+    let _ = stream.set_nodelay(true);
+    let mut reader = stream.try_clone().map_err(|err| err.to_string())?;
+    let mut raw_writer = stream.try_clone().map_err(|err| err.to_string())?;
+
+    let codec = matches!(options.kind, SessionKind::Telnet)
+        .then(|| Arc::new(Mutex::new(TelnetCodec::new(&term, cols, rows))));
+    if let Some(codec) = &codec {
+        let opening = codec
+            .lock()
+            .map_err(|err| err.to_string())?
+            .take_responses();
+        raw_writer
+            .write_all(&opening)
+            .map_err(|err| format!("Could not start Telnet negotiation: {err}"))?;
+    }
+
+    let mut sessions = state.0.lock().map_err(|err| err.to_string())?;
+    if sessions.len() >= 16 {
+        return Err("Close an open session before starting another.".into());
+    }
+    let id = Uuid::new_v4();
+    let log = SessionLog::default();
+    let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(raw_writer)));
+    sessions.insert(
+        id,
+        Session {
+            master: None,
+            writer: writer.clone(),
+            stop: SessionStop::Network(stream),
+            log: log.clone(),
+            host: endpoint.host,
+            telnet: codec.clone(),
+            _askpass: None,
+        },
+    );
+    drop(sessions);
+
+    let reader_state = state.inner().clone();
+    let writer_sink = writer.clone();
+    let worker = thread::Builder::new()
+        .name("tcp-output".into())
+        .spawn(move || {
+            let mut buffer = [0; 16 * 1024];
+            let mut status = "Connection closed".to_owned();
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(len) => {
+                        let payload = match &codec {
+                            Some(codec) => {
+                                let (payload, replies) = {
+                                    let Ok(mut codec) = codec.lock() else {
+                                        break;
+                                    };
+                                    (codec.feed(&buffer[..len]), codec.take_responses())
+                                };
+                                if !replies.is_empty() {
+                                    let Ok(mut sink) = writer_sink.lock() else {
+                                        break;
+                                    };
+                                    if sink.write_all(&replies).is_err() {
+                                        break;
+                                    }
+                                }
+                                payload
+                            }
+                            None => buffer[..len].to_vec(),
+                        };
+                        if !payload.is_empty() && !send_output(&output, &log, &payload) {
+                            break;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(err) => {
+                        status = format!("Connection ended: {err}");
+                        break;
+                    }
+                }
+            }
+            reader_state.remove(id);
+            let _ = output.send(SessionEvent::Exit { status });
+        });
+    if let Err(err) = worker {
+        state.remove(id);
+        return Err(format!("Could not start the network reader: {err}"));
+    }
+    Ok(id)
+}
+
 fn log_output(log: &SessionLog, bytes: &[u8]) -> Result<(), String> {
     let mut log = log.lock().map_err(|err| err.to_string())?;
-    if let Some((file, _)) = log.as_mut()
-        && let Err(err) = file.write_all(bytes)
+    if let Some(writer) = log.as_mut()
+        && let Err(err) = writer.write(bytes)
     {
         *log = None;
-        return Err(format!("Session logging stopped: {err}"));
+        return Err(err);
     }
     Ok(())
 }
@@ -828,39 +1136,29 @@ pub fn set_session_logging(
     state: tauri::State<'_, Sessions>,
     id: Uuid,
     enabled: bool,
+    settings: Option<LogSettings>,
 ) -> Result<Option<String>, String> {
-    let log = state
-        .0
-        .lock()
-        .map_err(|err| err.to_string())?
-        .get(&id)
-        .ok_or("This session has ended.")?
-        .log
-        .clone();
+    let (log, host) = {
+        let sessions = state.0.lock().map_err(|err| err.to_string())?;
+        let session = sessions.get(&id).ok_or("This session has ended.")?;
+        (session.log.clone(), session.host.clone())
+    };
     let mut log = log.lock().map_err(|err| err.to_string())?;
     if !enabled {
+        if let Some(writer) = log.as_mut() {
+            let _ = writer.flush();
+        }
         *log = None;
         return Ok(None);
     }
-    if let Some((_, path)) = log.as_ref() {
-        return Ok(Some(path.to_string_lossy().into_owned()));
+    if let Some(writer) = log.as_ref() {
+        return Ok(Some(writer.path().to_string_lossy().into_owned()));
     }
     let directory = app.path().app_log_dir().map_err(|err| err.to_string())?;
-    std::fs::create_dir_all(&directory)
-        .map_err(|err| format!("Could not create log directory: {err}"))?;
-    let path = directory.join(format!("session-{id}-{}.log", Uuid::new_v4()));
-    let mut builder = std::fs::OpenOptions::new();
-    builder.create_new(true).write(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        builder.mode(0o600);
-    }
-    let file = builder
-        .open(&path)
-        .map_err(|err| format!("Could not create session log: {err}"))?;
-    *log = Some((file, path.clone()));
-    Ok(Some(path.to_string_lossy().into_owned()))
+    let writer = LogWriter::open(&directory, id, &host, &settings.unwrap_or_default())?;
+    let path = writer.path().to_string_lossy().into_owned();
+    *log = Some(writer);
+    Ok(Some(path))
 }
 
 #[tauri::command]
@@ -899,10 +1197,26 @@ pub fn resize_session(
     rows: u16,
 ) -> Result<(), String> {
     let size = terminal_size(cols, rows)?;
-    if let Some(session) = state.0.lock().map_err(|err| err.to_string())?.get(&id)
-        && let Some(master) = &session.master
-    {
+    let sessions = state.0.lock().map_err(|err| err.to_string())?;
+    let Some(session) = sessions.get(&id) else {
+        return Ok(());
+    };
+    if let Some(master) = &session.master {
         master.resize(size).map_err(|err| err.to_string())?;
+    }
+    if let Some(codec) = &session.telnet {
+        let frame = codec
+            .lock()
+            .map_err(|err| err.to_string())?
+            .resize(cols, rows);
+        if !frame.is_empty() {
+            session
+                .writer
+                .lock()
+                .map_err(|err| err.to_string())?
+                .write_all(&frame)
+                .map_err(|err| format!("Could not resize the Telnet window: {err}"))?;
+        }
     }
     Ok(())
 }
@@ -951,6 +1265,8 @@ mod tests {
             username: "operator".into(),
             port: Some(2222),
             terminal: TerminalPreferences::default(),
+            logon: LogonActions::default(),
+            logging: LogSettings::default(),
             credential_id: None,
             options: SshOptions {
                 identity_file: "/keys/my key".into(),
@@ -1008,6 +1324,8 @@ mod tests {
             port: Some(2222),
             options: SshOptions::default(),
             terminal: TerminalPreferences::default(),
+            logon: LogonActions::default(),
+            logging: LogSettings::default(),
             credential_id: None,
         }
         .validated()
@@ -1029,6 +1347,8 @@ mod tests {
             username: "".into(),
             options: SshOptions::default(),
             terminal: TerminalPreferences::default(),
+            logon: LogonActions::default(),
+            logging: LogSettings::default(),
             credential_id: None,
             port: None,
         }
@@ -1060,6 +1380,8 @@ mod tests {
                     username: "".into(),
                     options: SshOptions::default(),
                     terminal: TerminalPreferences::default(),
+                    logon: LogonActions::default(),
+                    logging: LogSettings::default(),
                     credential_id: None,
                     port: None
                 }
@@ -1073,6 +1395,8 @@ mod tests {
                 username: "-f".into(),
                 options: SshOptions::default(),
                 terminal: TerminalPreferences::default(),
+                logon: LogonActions::default(),
+                logging: LogSettings::default(),
                 credential_id: None,
                 port: Some(22)
             }
@@ -1085,11 +1409,121 @@ mod tests {
                 username: "".into(),
                 options: SshOptions::default(),
                 terminal: TerminalPreferences::default(),
+                logon: LogonActions::default(),
+                logging: LogSettings::default(),
                 credential_id: None,
                 port: Some(0)
             }
             .validated()
             .is_err()
         );
+    }
+
+    #[test]
+    fn applies_every_forward_in_order_and_accepts_a_jump_chain() {
+        let endpoint = Endpoint {
+            host: "router".into(),
+            username: String::new(),
+            port: None,
+            options: SshOptions {
+                jump_host: "edge-fw, lab-gateway".into(),
+                forwards: vec![
+                    TcpForward {
+                        direction: ForwardDirection::Local,
+                        listen_port: 8080,
+                        target_host: "10.0.0.5".into(),
+                        target_port: 80,
+                    },
+                    TcpForward {
+                        direction: ForwardDirection::Remote,
+                        listen_port: 9000,
+                        target_host: "fe80::1".into(),
+                        target_port: 443,
+                    },
+                ],
+                ..SshOptions::default()
+            },
+            terminal: TerminalPreferences::default(),
+            logon: LogonActions::default(),
+            logging: LogSettings::default(),
+            credential_id: None,
+        }
+        .validated()
+        .unwrap();
+        let command = endpoint.command(SessionKind::Ssh);
+        let argv = command
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(argv.iter().any(|arg| arg == "-J"));
+        let jump = argv.iter().position(|arg| arg == "-J").unwrap();
+        assert_eq!(argv[jump + 1], "edge-fw, lab-gateway");
+        assert!(argv.contains(&"127.0.0.1:8080:10.0.0.5:80".to_string()));
+        assert!(argv.contains(&"127.0.0.1:9000:[fe80::1]:443".to_string()));
+        assert_eq!(
+            argv.iter().filter(|arg| *arg == "-L").count(),
+            1,
+            "one local forward expected"
+        );
+        assert_eq!(argv.iter().filter(|arg| *arg == "-R").count(), 1);
+        assert!(argv.contains(&"ExitOnForwardFailure=yes".to_string()));
+    }
+
+    #[test]
+    fn rejects_malformed_jump_hosts_and_logon_scripts() {
+        let mut endpoint = Endpoint {
+            host: "router".into(),
+            username: String::new(),
+            port: None,
+            options: SshOptions::default(),
+            terminal: TerminalPreferences::default(),
+            logon: LogonActions::default(),
+            logging: LogSettings::default(),
+            credential_id: None,
+        };
+        endpoint.options.jump_host = "edge-fw,,lab".into();
+        assert!(endpoint.clone().validated().is_err());
+        endpoint.options.jump_host = "netops@edge-fw".into();
+        assert!(endpoint.clone().validated().is_ok());
+
+        endpoint.logon.expect_send = vec![ExpectSend {
+            expect: "".into(),
+            send: "admin".into(),
+            timeout_ms: None,
+        }];
+        assert!(endpoint.clone().validated().is_err());
+        endpoint.logon.expect_send = vec![ExpectSend {
+            expect: "Username:".into(),
+            send: "admin\r".into(),
+            timeout_ms: Some(30_000),
+        }];
+        assert!(endpoint.clone().validated().is_ok());
+        endpoint.logon.expect_send[0].timeout_ms = Some(10);
+        assert!(endpoint.clone().validated().is_err());
+        endpoint.logon.expect_send[0].timeout_ms = None;
+        endpoint.logon.initial_command = "show version\u{7}".into();
+        assert!(endpoint.validated().is_err());
+    }
+
+    #[test]
+    fn telnet_and_raw_sessions_do_not_build_openssh_commands() {
+        let endpoint = Endpoint {
+            host: "switch".into(),
+            username: String::new(),
+            port: None,
+            options: SshOptions::default(),
+            terminal: TerminalPreferences::default(),
+            logon: LogonActions::default(),
+            logging: LogSettings::default(),
+            credential_id: None,
+        };
+        let hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let panicked = std::panic::catch_unwind(move || endpoint.command(SessionKind::Telnet)).is_err();
+        std::panic::set_hook(hook);
+        assert!(panicked);
+        assert_eq!(resolve_address("127.0.0.1", 23).unwrap().port(), 23);
+        assert!(resolve_address("256.256.256.256", 23).is_err());
     }
 }

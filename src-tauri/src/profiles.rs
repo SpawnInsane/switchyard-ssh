@@ -9,13 +9,18 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-use crate::ssh::Endpoint;
+use crate::ssh::{Endpoint, SessionKind};
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProfileFields {
     name: String,
+    #[serde(default)]
+    description: String,
     group: String,
+    /// Transport the device opens with: ssh, sftp, telnet or raw.
+    #[serde(default)]
+    protocol: SessionKind,
     #[serde(flatten)]
     endpoint: Endpoint,
 }
@@ -24,6 +29,13 @@ impl ProfileFields {
     fn validated(mut self) -> Result<Self, String> {
         self.name = self.name.trim().to_owned();
         self.group = self.group.trim().to_owned();
+        self.description = self.description.trim().to_owned();
+        if self.description.chars().count() > 250 || self.description.chars().any(char::is_control)
+        {
+            return Err(
+                "Use a description of up to 250 characters without control characters.".into(),
+            );
+        }
         if self.name.is_empty() || self.name.chars().count() > 80 {
             return Err("Enter a device name of up to 80 characters.".into());
         }
@@ -36,9 +48,75 @@ impl ProfileFields {
         {
             return Err("Use a group of up to 60 characters and avoid control characters.".into());
         }
+        if !matches!(
+            self.protocol,
+            SessionKind::Ssh | SessionKind::Sftp | SessionKind::Telnet | SessionKind::Raw
+        ) {
+            return Err("Choose SSH, SFTP, Telnet, or Raw TCP for a saved device.".into());
+        }
         self.endpoint = self.endpoint.validated()?;
         Ok(self)
     }
+
+    fn secret_free(&self) -> Self {
+        let mut fields = self.clone();
+        fields.endpoint.credential_id = None;
+        fields
+    }
+}
+
+/// Name/folder filters for batch export, mirroring SecureCRT's INCLUDE/EXCLUDE.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SessionFilter {
+    pub include: Vec<String>,
+    pub exclude: Vec<String>,
+}
+
+impl SessionFilter {
+    pub fn matches(&self, fields: &ProfileFields) -> bool {
+        let name = fields.name.to_lowercase();
+        let group = fields.group.to_lowercase();
+        let path = if group.is_empty() {
+            name.clone()
+        } else {
+            format!("{group}/{name}")
+        };
+        let hit = |pattern: &str| {
+            let pattern = pattern.to_lowercase();
+            glob(&pattern, &name) || glob(&pattern, &group) || glob(&pattern, &path)
+        };
+        (self.include.is_empty() || self.include.iter().any(|pattern| hit(pattern)))
+            && !self.exclude.iter().any(|pattern| hit(pattern))
+    }
+}
+
+/// Case-insensitive `*` / `?` glob match used by the session filters.
+pub fn glob(pattern: &str, value: &str) -> bool {
+    let pattern: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
+    let value: Vec<char> = value.chars().flat_map(char::to_lowercase).collect();
+    let (mut p, mut v) = (0, 0);
+    let mut star: Option<usize> = None;
+    let mut mark = 0;
+    while v < value.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == value[v]) {
+            p += 1;
+            v += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            mark = v;
+            p += 1;
+        } else if let Some(position) = star {
+            p = position + 1;
+            mark += 1;
+            v = mark;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -57,6 +135,7 @@ enum PortEdit {
 
 #[derive(Deserialize)]
 pub struct ProfileEdit {
+    description: Option<String>,
     group: Option<String>,
     username: Option<String>,
     port: Option<PortEdit>,
@@ -65,6 +144,9 @@ pub struct ProfileEdit {
 impl ProfileEdit {
     fn apply(&self, fields: &ProfileFields) -> Result<ProfileFields, String> {
         let mut fields = fields.clone();
+        if let Some(description) = &self.description {
+            fields.description.clone_from(description);
+        }
         if let Some(group) = &self.group {
             fields.group.clone_from(group);
         }
@@ -115,7 +197,7 @@ impl Profiles {
         }
     }
 
-    fn write(&self, profiles: &[Profile]) -> Result<(), String> {
+    pub(crate) fn write(&self, profiles: &[Profile]) -> Result<(), String> {
         fn persist(file: &Path, profiles: &[Profile]) -> Result<(), Box<dyn std::error::Error>> {
             let directory = file.parent().ok_or("Profile directory unavailable")?;
             fs::create_dir_all(directory)?;
@@ -152,6 +234,111 @@ impl Profiles {
         self.write(&profiles)?;
         Ok(profiles)
     }
+
+    /// Validate and merge entries, skipping duplicates. Returns the store and
+    /// the number of devices that were actually added.
+    fn import_entries(&self, entries: Vec<ProfileFields>) -> Result<(Vec<Profile>, usize), String> {
+        if entries.len() > 5000 {
+            return Err("Import up to 5,000 devices at a time.".into());
+        }
+        let entries = entries
+            .into_iter()
+            .enumerate()
+            .map(|(index, mut entry)| {
+                // Vault references only apply to this installation.
+                entry.endpoint.credential_id = None;
+                entry
+                    .validated()
+                    .map_err(|err| format!("Device {}: {err}", index + 1))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut profiles = self.read()?;
+        let before = profiles.len();
+        for fields in entries {
+            if !profiles
+                .iter()
+                .any(|entry| entry.fields.secret_free() == fields)
+            {
+                profiles.push(Profile {
+                    id: Uuid::new_v4(),
+                    fields,
+                });
+            }
+        }
+        let added = profiles.len() - before;
+        if added > 0 {
+            self.write(&profiles)?;
+        }
+        Ok((profiles, added))
+    }
+
+    /// Write selected devices to a version-1 backup without any local secrets.
+    pub fn export_backup(&self, path: &Path, filter: &SessionFilter) -> Result<usize, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let devices = self
+            .read()?
+            .iter()
+            .filter(|profile| filter.matches(&profile.fields))
+            .map(|profile| profile.fields.secret_free())
+            .collect::<Vec<_>>();
+        let count = devices.len();
+        let document = serde_json::json!({ "version": 1, "devices": devices });
+        let directory = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .ok_or("Choose a folder for the export.")?;
+        let mut temporary = NamedTempFile::new_in(directory)
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        serde_json::to_writer_pretty(&mut temporary, &document)
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        temporary
+            .write_all(b"\n")
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        temporary
+            .persist(path)
+            .map_err(|err| format!("Could not write the export: {err}"))?;
+        Ok(count)
+    }
+
+    /// Import a version-1 backup. Returns `(added, skipped)`.
+    pub fn import_backup(&self, path: &Path) -> Result<(usize, usize), String> {
+        let bytes = fs::read(path).map_err(|err| format!("Could not read the backup: {err}"))?;
+        let backup: Backup = serde_json::from_slice(&bytes)
+            .map_err(|_| "Choose a Switchyard device backup with version 1.".to_string())?;
+        if backup.version != 1 {
+            return Err("Choose a Switchyard device backup with version 1.".into());
+        }
+        let total = backup.devices.len();
+        let (_, added) = self.import_entries(backup.devices)?;
+        Ok((added, total - added))
+    }
+
+    /// One line per device: `folder/name`, transport and host, sorted by name.
+    pub fn summarize(&self) -> Result<Vec<String>, String> {
+        let _lock = self.lock.lock().map_err(|err| err.to_string())?;
+        let mut lines = self
+            .read()?
+            .iter()
+            .map(|profile| {
+                let fields = &profile.fields;
+                let path = if fields.group.is_empty() {
+                    fields.name.clone()
+                } else {
+                    format!("{}/{}", fields.group, fields.name)
+                };
+                format!("{path}\t{}\t{}", fields.protocol.label(), fields.endpoint.host)
+            })
+            .collect::<Vec<_>>();
+        lines.sort_by_key(|line| line.to_lowercase());
+        Ok(lines)
+    }
+}
+
+#[derive(Deserialize)]
+struct Backup {
+    version: u32,
+    devices: Vec<ProfileFields>,
 }
 
 #[tauri::command]
@@ -228,6 +415,139 @@ fn rename_folder(store: &Profiles, from: &str, to: &str) -> Result<Vec<Profile>,
 }
 
 #[tauri::command]
+pub fn move_profile_entries(
+    store: tauri::State<'_, Profiles>,
+    folders: Vec<String>,
+    ids: Vec<Uuid>,
+    destination: String,
+) -> Result<Vec<Profile>, String> {
+    move_entries(&store, &folders, ids, &destination)
+}
+
+fn move_entries(
+    store: &Profiles,
+    folders: &[String],
+    ids: Vec<Uuid>,
+    destination: &str,
+) -> Result<Vec<Profile>, String> {
+    let destination = folder_key(destination);
+    if destination.chars().count() > 60 || destination.chars().any(char::is_control) {
+        return Err("Choose a destination folder with a valid path.".into());
+    }
+    let mut targets = HashSet::new();
+    let moves = folders
+        .iter()
+        .map(|folder| {
+            let source = folder_key(folder);
+            let name = source
+                .rsplit('/')
+                .next()
+                .filter(|name| !name.is_empty())
+                .ok_or("Select a folder to move.")?;
+            let prefix = format!("{source}/");
+            let target = if destination.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{destination}/{name}")
+            };
+            if destination == source || destination.starts_with(&prefix) {
+                return Err("A folder cannot be moved into itself or its descendants.");
+            }
+            if !targets.insert(target.clone()) {
+                return Err("More than one selected folder has that name.");
+            }
+            Ok((source, prefix, target))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
+    let mut profiles = store.read()?;
+    let ids: HashSet<_> = ids.into_iter().collect();
+    if profiles
+        .iter()
+        .filter(|profile| ids.contains(&profile.id))
+        .count()
+        != ids.len()
+    {
+        return Err("A selected session no longer exists.".into());
+    }
+    let mut changed = false;
+    for profile in &mut profiles {
+        let group = folder_key(&profile.fields.group);
+        let mut next = ids.contains(&profile.id).then(|| destination.clone());
+        for (source, prefix, target) in &moves {
+            if source == target {
+                continue;
+            }
+            if group == *target
+                || group
+                    .strip_prefix(target)
+                    .is_some_and(|suffix| suffix.starts_with('/'))
+            {
+                return Err("A folder already exists at the destination.".into());
+            }
+            if group == *source {
+                next = Some(target.clone());
+            } else if let Some(relative) = group.strip_prefix(prefix) {
+                next = Some(format!("{target}/{relative}"));
+            }
+        }
+        if let Some(next) = next.filter(|next| *next != group) {
+            if next.chars().count() > 60 || next.chars().any(char::is_control) {
+                return Err(
+                    "This destination makes a folder path longer than 60 characters or invalid."
+                        .into(),
+                );
+            }
+            profile.fields.group = next;
+            changed = true;
+        }
+    }
+    if changed {
+        store.write(&profiles)?;
+    }
+    Ok(profiles)
+}
+
+#[tauri::command]
+pub fn delete_profile_folder(
+    store: tauri::State<'_, Profiles>,
+    path: String,
+    expected_ids: Vec<Uuid>,
+) -> Result<Vec<Profile>, String> {
+    delete_folder(&store, &path, expected_ids)
+}
+
+fn delete_folder(
+    store: &Profiles,
+    path: &str,
+    expected_ids: Vec<Uuid>,
+) -> Result<Vec<Profile>, String> {
+    let path = folder_key(path);
+    if path.is_empty() {
+        return Err("Choose a folder to delete.".into());
+    }
+    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
+    let prefix = format!("{path}/");
+    let profiles = store.read()?;
+    let (matching, remaining): (Vec<_>, Vec<_>) = profiles.into_iter().partition(|profile| {
+        let group = folder_key(&profile.fields.group);
+        group == path || group.starts_with(&prefix)
+    });
+    let expected: HashSet<_> = expected_ids.into_iter().collect();
+    if matching.len() != expected.len()
+        || matching
+            .iter()
+            .any(|profile| !expected.contains(&profile.id))
+    {
+        return Err("Folder contents changed. Review the folder and try again.".into());
+    }
+    if !matching.is_empty() {
+        store.write(&remaining)?;
+    }
+    Ok(remaining)
+}
+
+#[tauri::command]
 pub fn save_profile(
     store: tauri::State<'_, Profiles>,
     id: Option<Uuid>,
@@ -266,39 +586,7 @@ pub fn import_profiles(
     store: tauri::State<'_, Profiles>,
     entries: Vec<ProfileFields>,
 ) -> Result<Vec<Profile>, String> {
-    if entries.len() > 5000 {
-        return Err("Import up to 5,000 devices at a time.".into());
-    }
-    let entries = entries
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut entry)| {
-            // Vault references only apply to this installation.
-            entry.endpoint.credential_id = None;
-            entry
-                .validated()
-                .map_err(|err| format!("Device {}: {err}", index + 1))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let _lock = store.lock.lock().map_err(|err| err.to_string())?;
-    let mut profiles = store.read()?;
-    let count = profiles.len();
-    for fields in entries {
-        if !profiles.iter().any(|entry| {
-            let mut existing = entry.fields.clone();
-            existing.endpoint.credential_id = None;
-            existing == fields
-        }) {
-            profiles.push(Profile {
-                id: Uuid::new_v4(),
-                fields,
-            });
-        }
-    }
-    if profiles.len() != count {
-        store.write(&profiles)?;
-    }
-    Ok(profiles)
+    store.import_entries(entries).map(|(profiles, _)| profiles)
 }
 
 #[cfg(test)]
@@ -306,7 +594,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_rename_preserves_profile_ids_and_leaves_storage_unchanged_on_conflict() {
+    fn folder_changes_preserve_profile_ids_and_check_delete_scope() {
         let directory = tempfile::tempdir().unwrap();
         let store = Profiles::new(directory.path().to_owned());
         let sample = |name: &str, group: &str| {
@@ -338,6 +626,60 @@ mod tests {
             assert_eq!(before.id, after.id);
             assert_eq!(after.fields.endpoint.port, Some(2222));
         }
+
+        let moved = rename_folder(&store, "Sites", "Network/Sites").unwrap();
+        assert_eq!(moved[1].fields.group, "Network/Sites/Routers");
+        assert_eq!(moved[1].id, profiles[1].id);
+        assert!(delete_folder(&store, "/", vec![]).is_err());
+        assert!(delete_folder(&store, "Network / Sites", vec![profiles[0].id]).is_err());
+        assert_eq!(store.read().unwrap().len(), 4);
+        let remaining = delete_folder(
+            &store,
+            " Network / Sites ",
+            vec![profiles[0].id, profiles[1].id],
+        )
+        .unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|profile| profile.id)
+                .collect::<Vec<_>>(),
+            vec![profiles[2].id, profiles[3].id]
+        );
+        assert_eq!(store.read().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn mixed_moves_are_atomic_and_preserve_profiles() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let make = |group: &str| -> Profile {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "name": "Test", "group": group,
+                "host": "test.example", "username": "test"
+            }))
+            .unwrap()
+        };
+        let profiles = [
+            make("Lab / Routers / Core"),
+            make("Lab / Other"),
+            make("Archive / Routers / Conflict"),
+        ];
+        store.write(&profiles).unwrap();
+        let folders = ["Lab/Routers".into()];
+        let ids = vec![profiles[1].id];
+        assert!(move_entries(&store, &folders, ids.clone(), "Lab/Routers/Core").is_err());
+        assert!(move_entries(&store, &folders, ids.clone(), "Archive").is_err());
+        assert!(move_entries(&store, &folders, vec![Uuid::new_v4()], "Sites").is_err());
+        assert_eq!(store.read().unwrap()[1].fields.group, "Lab / Other");
+        let moved = move_entries(&store, &folders, ids, "Sites").unwrap();
+        assert_eq!(moved[0].fields.group, "Sites/Routers/Core");
+        assert_eq!(moved[1].fields.group, "Sites");
+        assert_eq!(moved[2].fields.group, "Archive / Routers / Conflict");
+        for (old, new) in profiles.iter().zip(moved) {
+            assert_eq!(old.id, new.id);
+            assert!(old.fields.endpoint == new.fields.endpoint);
+        }
     }
 
     #[test]
@@ -357,6 +699,7 @@ mod tests {
             .write(&[sample(first, "switch"), sample(second, "router")])
             .unwrap();
         let change = || ProfileEdit {
+            description: Some("Primary rack".into()),
             group: Some("Lab / Core".into()),
             username: None,
             port: Some(PortEdit::Default),
@@ -372,6 +715,7 @@ mod tests {
             .unwrap();
         for profile in result {
             assert_eq!(profile.fields.group, "Lab / Core");
+            assert_eq!(profile.fields.description, "Primary rack");
             assert_eq!(profile.fields.endpoint.username, "operator");
             assert_eq!(profile.fields.endpoint.port, None);
         }

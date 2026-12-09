@@ -58,7 +58,7 @@ export function deviceFolders(profiles: Profile[], folders: string[] = [], query
   for (const profile of profiles) {
     const matches = folderSearch
       ? matchesFolder(profile.group)
-      : [profile.name, profile.host, profile.username, profile.group, folderPath(profile.group).join("/")]
+      : [profile.name, profile.host, profile.username, profile.description ?? "", profile.group, folderPath(profile.group).join("/")]
         .some((part) => part.toLocaleLowerCase().includes(needle));
     if (matches) ensureFolder(profile.group).devices.push(profile);
   }
@@ -91,6 +91,7 @@ interface DeviceManagerActions {
   tree(query: string): DeviceFolder;
   set(profiles: Profile[]): void;
   connect(profiles: Profile[]): void;
+  exportDevices(profiles: Profile[], redact: boolean): Promise<boolean>;
 }
 
 export function bindDeviceManager(actions: DeviceManagerActions) {
@@ -107,6 +108,12 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
   const edit = get<HTMLButtonElement>("edit-selected-devices");
   const open = get<HTMLButtonElement>("open-selected-devices");
   const apply = get<HTMLButtonElement>("apply-bulk-devices");
+  const exportButton = get<HTMLButtonElement>("export-selected-devices");
+  const redact = get<HTMLInputElement>("redact-selected-devices");
+  let exporting = false;
+  let editIds: string[] = [];
+  const editDescription = get<HTMLInputElement>("bulk-edit-description");
+  const description = form.elements.namedItem("description") as HTMLInputElement;
   const editGroup = get<HTMLInputElement>("bulk-edit-group");
   const editUsername = get<HTMLInputElement>("bulk-edit-username");
   const group = form.elements.namedItem("group") as HTMLInputElement;
@@ -131,6 +138,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     const size = selection().length;
     get("selected-device-count").textContent = `${size} selected`;
     edit.disabled = open.disabled = size === 0;
+    exportButton.disabled = exporting || size === 0;
   }
 
   function render() {
@@ -160,7 +168,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
       const name = document.createElement("strong");
       name.textContent = device.name;
       const extra = document.createElement("small");
-      extra.textContent = device.host;
+      extra.textContent = [device.host, device.description].filter(Boolean).join(" · ");
       label.append(name, extra);
       row.append(check, label);
       container.append(row);
@@ -205,16 +213,18 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
   }
 
   function reflectEdits() {
+    description.disabled = !editDescription.checked;
     group.disabled = !editGroup.checked;
     username.disabled = !editUsername.checked;
     port.disabled = portMode.value !== "explicit";
     port.required = !port.disabled;
     get("bulk-port-label").hidden = port.disabled;
-    apply.disabled = !(editGroup.checked || editUsername.checked || portMode.value);
+    apply.disabled = !(editDescription.checked || editGroup.checked || editUsername.checked || portMode.value);
   }
 
   get("manage-devices").addEventListener("click", () => {
     selected.clear();
+    redact.checked = true;
     filter.value = "";
     setError(manageError);
     render();
@@ -229,15 +239,18 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     }
     render();
   });
-  edit.addEventListener("click", () => {
+  function editProfiles(profiles: Profile[]) {
+    if (bulk.open || !profiles.length) return;
+    editIds = profiles.map(({ id }) => id);
     form.reset();
     setError(bulkError);
-    const count = selection().length;
+    const count = editIds.length;
     get("bulk-device-count").textContent = `Apply these changes to ${count} selected ${count === 1 ? "device" : "devices"}.`;
     reflectEdits();
     bulk.showModal();
     editGroup.focus();
-  });
+  }
+  edit.addEventListener("click", () => editProfiles(selection()));
   open.addEventListener("click", () => {
     try {
       actions.connect(selection());
@@ -247,9 +260,25 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     }
   });
 
-  for (const control of [editGroup, editUsername, portMode]) {
+  for (const control of [editDescription, editGroup, editUsername, portMode]) {
     control.addEventListener("change", reflectEdits);
   }
+  exportButton.addEventListener("click", async () => {
+    if (exporting) return;
+    const targets = selection();
+    if (!targets.length) return;
+    exporting = true;
+    reflectSelection();
+    setError(manageError);
+    try {
+      if (await actions.exportDevices(targets, redact.checked)) dialog.close();
+    } catch (error) {
+      setError(manageError, error);
+    } finally {
+      exporting = false;
+      reflectSelection();
+    }
+  });
   let saving = false;
   get("cancel-bulk-devices").addEventListener("click", () => {
     if (!saving) bulk.close();
@@ -261,6 +290,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     event.preventDefault();
     if (saving || apply.disabled) return;
     const changes: ProfileEdit = {};
+    if (editDescription.checked) changes.description = description.value;
     if (editGroup.checked) changes.group = group.value;
     if (editUsername.checked) changes.username = username.value;
     if (portMode.value === "default") changes.port = { mode: "default" };
@@ -271,7 +301,7 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
     form.inert = true;
     setError(bulkError);
     try {
-      actions.set(await updateProfiles(selection().map(({ id }) => id), changes));
+      actions.set(await updateProfiles(editIds, changes));
       render();
       bulk.close();
     } catch (error) {
@@ -282,4 +312,5 @@ export function bindDeviceManager(actions: DeviceManagerActions) {
       reflectEdits();
     }
   });
+  return { editProfiles };
 }

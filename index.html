@@ -17,8 +17,8 @@
           </div>
         </div>
 
-        <div class="library-toolbar">
-          <h2>Devices</h2>
+        <div class="library-toolbar" id="session-library-toolbar">
+          <h2>Session Manager</h2>
           <div class="inline-controls">
             <button type="button" class="icon-button" id="manage-devices" title="Manage devices" aria-label="Manage devices" data-icon="list"></button>
             <button type="button" class="icon-button" id="add-device-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
@@ -37,6 +37,7 @@
           </select>
           <button type="button" class="icon-button" id="refresh-devices" title="Refresh devices" aria-label="Refresh devices" data-icon="refresh"></button>
         </div>
+        <p class="form-error session-move-error" id="session-move-error" role="alert" hidden></p>
         <div id="devices" class="devices"></div>
         <div class="sidebar-footer">
           <button type="button" class="quick-connect" id="quick-connect">
@@ -63,16 +64,22 @@
               <div class="tools-popover">
                 <button type="button" id="local-shell">Local shell</button>
                 <button type="button" id="serial-console">Serial console</button>
+                <button type="button" id="command-window" aria-pressed="false">Command window</button>
                 <button type="button" id="terminal-find">Find in terminal</button>
                 <button type="button" id="terminal-hex">Inspect received bytes</button>
                 <button type="button" id="compose-terminal">Compose input</button>
                 <button type="button" id="command-library">Command library</button>
                 <button type="button" id="credential-vault">Credential vault</button>
+                <button type="button" id="keywords-tool">Keyword highlighting</button>
                 <button type="button" id="session-logging">Start session log</button>
                 <button type="button" id="export-transcript">Save transcript</button>
+                <button type="button" id="print-transcript">Print transcript</button>
+                <button type="button" id="known-hosts">Known hosts</button>
                 <button type="button" id="import-devices">Import devices</button>
                 <button type="button" id="export-devices">Export devices</button>
                 <button type="button" id="terminal-settings">Terminal settings</button>
+                <button type="button" id="connection-defaults">Connection defaults</button>
+                <button type="button" id="check-updates">Check for updates</button>
                 <button type="button" id="open-notes">Scratchpad</button>
               </div>
             </details>
@@ -98,11 +105,39 @@
           </div>
           <div class="session-panes" id="panes"></div>
         </section>
+        <div class="button-bar" id="button-bar" hidden aria-label="Button bar"></div>
+        <section class="command-panel" id="command-panel" hidden aria-label="Command window">
+          <header class="panel-header">
+            <strong>Command window</strong>
+            <label class="panel-field">Send to
+              <select id="command-target">
+                <option value="active">Active session</option>
+                <option value="visible">Visible sessions</option>
+                <option value="all">All open sessions</option>
+              </select>
+            </label>
+            <label class="panel-check"><input type="checkbox" id="command-cr" checked> Append Enter</label>
+            <span id="command-status" role="status" class="panel-status"></span>
+            <button type="button" class="icon-button" id="close-command-panel" aria-label="Close command window" data-icon="close"></button>
+          </header>
+          <form id="command-form" class="command-form">
+            <textarea id="command-input" rows="3" placeholder="Type a command. Ctrl+Enter sends it." spellcheck="false"></textarea>
+            <div class="command-actions">
+              <button type="button" class="button small secondary" id="command-history-clear">Clear history</button>
+              <button type="submit" class="button primary small" id="command-send">Send</button>
+            </div>
+          </form>
+          <div id="command-history" class="command-history" aria-label="Sent commands"></div>
+        </section>
         <footer class="status-bar">
           <div class="status-summary"><span class="status-dot" id="status-dot"></span><span id="status" role="status">Ready</span></div>
           <button class="button small secondary" id="show-log-path" type="button" hidden>Log file</button>
           <button class="button small secondary" id="session-action" type="button" hidden></button>
           <button class="button small secondary" id="manual-connect" type="button" hidden>Connect manually</button>
+          <button class="version-badge" id="app-version" type="button" title="Check for updates">
+            <span id="app-version-value"></span>
+            <span class="version-note" id="app-version-note" hidden>New version available</span>
+          </button>
           <span id="session-count"></span>
         </footer>
       </main>
@@ -115,18 +150,28 @@
           <button type="button" class="icon-button" id="dialog-close" aria-label="Close dialog" data-icon="close"></button>
         </header>
         <div class="dialog-fields">
+          <label id="field-quick-save" hidden><input type="checkbox" id="quick-save"> Save to device library</label>
           <label id="field-name">Device name<input id="name" name="name" maxlength="80" placeholder="Core switch"></label>
-          <label>Host or SSH alias<input id="host" name="host" maxlength="253" placeholder="router.example.net" autocomplete="off" spellcheck="false" required></label>
+          <label id="field-host">Host or SSH alias<input id="host" name="host" maxlength="253" placeholder="router.example.net" autocomplete="off" spellcheck="false" required></label>
           <div class="field-row">
             <label>Username <span class="optional">Optional</span><input name="username" maxlength="128" placeholder="SSH default" autocomplete="off" spellcheck="false"></label>
             <label>Port <span class="optional">Optional</span><input type="number" name="port" min="1" max="65535" placeholder="SSH default"></label>
           </div>
           <label id="field-group">Folder <span class="optional">Optional</span><input name="group" maxlength="60" placeholder="Lab / Switches"></label>
+          <label id="field-description" hidden>Description<input name="description" maxlength="250" placeholder="Role or location"></label>
           <label id="field-credential" hidden>Saved login
             <select name="credentialId" id="device-credential"><option value="">Use OpenSSH authentication</option></select>
           </label>
           <label id="field-protocol">Protocol
-            <select id="protocol"><option value="ssh">SSH terminal</option><option value="sftp">SFTP</option></select>
+            <select id="protocol"><option value="ssh">SSH terminal</option><option value="sftp">SFTP</option><option value="telnet">Telnet</option><option value="raw">Raw TCP</option></select>
+          </label>
+          <label id="field-device-protocol">Protocol
+            <select name="protocol" id="device-protocol">
+              <option value="ssh">SSH</option>
+              <option value="sftp">SFTP</option>
+              <option value="telnet">Telnet</option>
+              <option value="raw">Raw TCP</option>
+            </select>
           </label>
           <details id="connection-options" class="connection-options">
             <summary>SSH options</summary>
@@ -175,14 +220,43 @@
                 <label>Columns<input name="terminalColumns" type="number" min="2" max="1000" placeholder="Fit window"></label>
                 <label>Rows<input name="terminalRows" type="number" min="1" max="500" placeholder="Fit window"></label>
               </div>
-              <label>SSH terminal type<select name="terminalTerm"><option value="">Default (xterm-256color)</option><option value="xterm">xterm</option><option value="vt100">vt100</option><option value="linux">linux</option></select></label>
-              <p>The SSH terminal type sets TERM on the device.</p>
+              <label>Terminal emulation<select name="terminalTerm"><option value="">Default (xterm-256color)</option><option value="xterm-256color">xterm (256 colors)</option><option value="xterm">xterm</option><option value="vt100">VT100</option><option value="vt102">VT102</option><option value="vt220">VT220</option><option value="vt320">VT320</option><option value="ansi">ANSI</option><option value="scoansi">SCO ANSI</option><option value="linux">Linux console</option><option value="dumb">Dumb terminal</option></select></label>
+              <p>The SSH terminal type sets TERM on the device. Telnet negotiates the same value.</p>
+            </div>
+          </details>
+          <details id="device-logon-options" class="connection-options">
+            <summary>Logon actions</summary>
+            <div class="option-fields">
+              <label>Initial command<input name="initialCommand" maxlength="4000" placeholder="show version" spellcheck="false"></label>
+              <label class="checkbox-line"><input name="sendInitialCarriageReturn" type="checkbox"> Send a carriage return after connecting</label>
+              <label>Expect / send steps
+                <textarea name="expectSend" rows="4" placeholder="Username: =&gt; admin&#10;Password: =&gt; secret&#10;Router# =&gt; enable&#10;Password: =&gt; secret :: 15000" spellcheck="false"></textarea>
+              </label>
+              <p>One step per line: <code>expect =&gt; send</code>, optionally <code>:: milliseconds</code> for the timeout. Use <code>\r</code> and <code>\n</code> in responses.</p>
+            </div>
+          </details>
+          <details id="device-logging-options" class="connection-options">
+            <summary>Logging</summary>
+            <div class="option-fields">
+              <div class="field-row">
+                <label>Log format<select name="logMode"><option value="raw">Raw bytes</option><option value="screen">Screen text</option></select></label>
+                <label>File name<input name="logFilename" maxlength="120" placeholder="switchyard-%h-%Y%m%d.log" spellcheck="false"></label>
+              </div>
+              <div class="check-options">
+                <label><input name="logStartOnConnect" type="checkbox"> Start logging on connect</label>
+                <label><input name="logTimestamp" type="checkbox"> Timestamp each line</label>
+                <label><input name="logMidnightRollover" type="checkbox"> New file at midnight</label>
+                <label><input name="logUniqueName" type="checkbox" checked> Never overwrite a log</label>
+                <label><input name="logAppend" type="checkbox"> Append to an existing file</label>
+              </div>
+              <p>Logs can contain commands or sensitive values echoed by the remote terminal. %h is the host; date tokens such as %Y%m%d are supported.</p>
             </div>
           </details>
           <p class="form-error" id="form-error" role="alert" hidden></p>
         </div>
         <footer class="dialog-footer">
           <button type="button" class="button danger" id="delete-device" hidden>Remove device</button>
+          <button type="button" class="button secondary" id="reset-connection-defaults" hidden>Reset defaults</button>
           <div class="dialog-actions">
             <button type="button" class="button secondary" id="dialog-cancel">Cancel</button>
             <button type="submit" class="button primary" id="dialog-submit"></button>
@@ -227,31 +301,46 @@
         <button type="button" class="button danger" id="confirm-remove-credential">Remove</button>
       </div></footer>
     </dialog>
-    <input id="import-file" type="file" accept=".json,.csv,.tsv,text/csv,text/tab-separated-values,application/json" hidden>
-    <dialog id="device-folder-actions" aria-labelledby="device-folder-actions-title">
-      <header class="dialog-header">
-        <h2 id="device-folder-actions-title"></h2>
-        <button type="button" class="icon-button" data-dismiss="device-folder-actions" aria-label="Close folder actions" data-icon="close"></button>
-      </header>
-      <div class="dialog-fields folder-action-buttons">
-        <button type="button" class="button primary" id="connect-device-folder">Connect all</button>
-        <button type="button" class="button secondary" id="add-device-in-folder">Add device here</button>
-        <button type="button" class="button secondary" id="add-device-subfolder">New subfolder</button>
-        <button type="button" class="button secondary" id="rename-device-folder">Rename folder</button>
-        <button type="button" class="button secondary" id="remove-device-folder">Remove empty folder</button>
-        <p class="form-error" id="device-folder-actions-error" role="alert" hidden></p>
-      </div>
+    <input id="import-file" type="file" accept=".json,.csv,.tsv,.xml,text/csv,text/tab-separated-values,application/json,application/xml,text/xml" hidden>
+    <dialog id="context-menu" class="context-menu">
+      <p class="context-title" aria-hidden="true"></p>
+      <div role="menu"></div>
     </dialog>
     <dialog id="device-folder-dialog" aria-labelledby="device-folder-title">
       <form id="device-folder-form">
         <header class="dialog-header"><h2 id="device-folder-title">New folder</h2></header>
         <div class="dialog-fields">
-          <label>Folder name<input id="device-folder-name" maxlength="60" required autocomplete="off"></label>
+          <label id="device-folder-name-field">Folder name<input id="device-folder-name" maxlength="60" required autocomplete="off"></label>
+          <label id="device-folder-parent-field" hidden>Destination<select id="device-folder-parent"></select></label>
           <p class="form-error" id="device-folder-error" role="alert" hidden></p>
         </div>
         <footer class="dialog-footer"><div class="dialog-actions">
           <button type="button" class="button secondary" id="cancel-device-folder">Cancel</button>
           <button type="submit" class="button primary" id="save-device-folder">Save folder</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="delete-folder-dialog" aria-labelledby="delete-folder-title">
+      <header class="dialog-header"><h2 id="delete-folder-title">Delete folder</h2></header>
+      <div class="dialog-fields">
+        <p id="delete-folder-description"></p>
+        <p class="form-error" id="delete-folder-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="cancel-delete-folder" autofocus>Cancel</button>
+        <button type="button" class="button danger" id="confirm-delete-folder">Delete folder</button>
+      </div></footer>
+    </dialog>
+    <dialog id="rename-tab-dialog" aria-labelledby="rename-tab-title">
+      <form id="rename-tab-form">
+        <header class="dialog-header"><h2 id="rename-tab-title">Rename tab</h2></header>
+        <div class="dialog-fields">
+          <label>Tab name<input id="rename-tab-name" maxlength="80" required autocomplete="off"></label>
+          <p class="form-error" id="rename-tab-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="rename-tab-dialog">Cancel</button>
+          <button type="submit" class="button primary">Rename</button>
         </div></footer>
       </form>
     </dialog>
@@ -263,9 +352,13 @@
       <div class="dialog-fields">
         <label>Filter sessions<input id="session-filter" type="search" autocomplete="off"></label>
         <div id="session-list"></div>
-        <div class="inline-controls">
+        <div class="inline-controls session-manager-actions">
           <button type="button" class="button small secondary" id="disconnect-selected">Disconnect selected</button>
           <button type="button" class="button small secondary" id="close-selected">Close selected</button>
+          <button type="button" class="button small secondary" id="reconnect-selected">Reconnect selected</button>
+          <button type="button" class="button small secondary" id="clone-selected">Clone selected</button>
+          <button type="button" class="button small secondary" id="move-session-earlier">Move earlier</button>
+          <button type="button" class="button small secondary" id="move-session-later">Move later</button>
         </div>
         <h3>Workspace snapshots</h3>
         <div class="inline-controls">
@@ -276,6 +369,12 @@
           <select id="workspaces" aria-label="Saved layouts"></select>
           <button type="button" class="button small secondary" id="restore-workspace">Open layout</button>
           <button type="button" class="button small secondary" id="delete-workspace">Remove</button>
+        </div>
+        <div class="inline-controls session-manager-actions">
+          <button type="button" class="button small secondary" id="rename-workspace">Rename</button>
+          <button type="button" class="button small secondary" id="duplicate-workspace">Duplicate</button>
+          <button type="button" class="button small secondary" id="update-workspace">Replace from current</button>
+          <button type="button" class="button small secondary" id="startup-workspace">Open on startup</button>
         </div>
         <p class="form-error" id="workspace-error" role="alert" hidden></p>
       </div>
@@ -298,6 +397,45 @@
           <button type="submit" class="button primary">Apply</button>
         </div></footer>
       </form>
+    </dialog>
+    <dialog id="update-dialog" aria-labelledby="update-title">
+      <header class="dialog-header"><h2 id="update-title">Updates</h2>
+        <button type="button" class="icon-button" data-dismiss="update-dialog" aria-label="Close updates" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <p class="update-current" id="update-current"></p>
+        <div class="inline-controls">
+          <button type="button" class="button secondary" id="update-check">Check now</button>
+          <span id="update-status" role="status"></span>
+        </div>
+        <div id="update-result" hidden>
+          <h3 id="update-version"></h3>
+          <p class="update-current" id="update-published"></p>
+          <pre class="update-notes" id="update-notes"></pre>
+        </div>
+        <label><input type="checkbox" id="update-auto"> Check for updates when Switchyard SSH starts</label>
+        <label><input type="checkbox" id="update-prereleases"> Include pre-release and release-candidate versions</label>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" data-dismiss="update-dialog">Close</button>
+        <button type="button" class="button secondary" id="update-open" disabled>Release page</button>
+        <button type="button" class="button primary" id="update-install" disabled>Install update</button>
+      </div></footer>
+    </dialog>
+    <dialog id="update-install-dialog" aria-labelledby="update-install-title">
+      <header class="dialog-header"><h2 id="update-install-title">Install update</h2></header>
+      <div class="dialog-fields">
+        <p id="update-install-message"></p>
+        <div id="update-install-progress" hidden>
+          <progress id="update-download" max="100" value="0"></progress>
+          <p class="update-current" id="update-install-status" role="status"></p>
+        </div>
+        <p class="form-error" id="update-install-error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="update-install-cancel">Cancel</button>
+        <button type="button" class="button primary" id="update-install-confirm">Install and restart</button>
+      </div></footer>
     </dialog>
     <dialog id="paste-dialog" aria-labelledby="paste-title">
       <header class="dialog-header"><h2 id="paste-title">Review multiline paste</h2></header>
@@ -322,9 +460,11 @@
           <span id="selected-device-count" role="status"></span>
         </div>
         <div id="managed-devices"></div>
+        <label><input type="checkbox" id="redact-selected-devices" checked> Omit usernames, key paths, and jump hosts</label>
         <p class="form-error" id="device-manager-error" role="alert" hidden></p>
       </div>
       <footer class="dialog-footer"><div class="dialog-actions">
+        <button type="button" class="button secondary" id="export-selected-devices">Export selected</button>
         <button type="button" class="button secondary" id="edit-selected-devices">Edit selected</button>
         <button type="button" class="button primary" id="open-selected-devices">Open selected</button>
       </div></footer>
@@ -339,6 +479,9 @@
           </div>
           <div class="bulk-field"><label><input type="checkbox" id="bulk-edit-username"> Change username</label>
             <input name="username" aria-label="New username" maxlength="128" placeholder="Leave blank for SSH default" disabled>
+          </div>
+          <div class="bulk-field"><label><input type="checkbox" id="bulk-edit-description"> Change description</label>
+            <input name="description" aria-label="New description" maxlength="250" placeholder="Leave blank to clear the description" disabled>
           </div>
           <label>Port<select name="portMode"><option value="">Keep each port</option><option value="default">Use SSH default</option><option value="explicit">Set a port</option></select></label>
           <label id="bulk-port-label" hidden>New port<input name="port" type="number" min="1" max="65535" disabled></label>
@@ -439,6 +582,68 @@
       <footer class="dialog-footer"><div class="dialog-actions">
         <button type="button" class="button primary" data-dismiss="log-dialog">Done</button>
       </div></footer>
+    </dialog>
+    <dialog id="keywords-dialog" aria-labelledby="keywords-title">
+      <header class="dialog-header">
+        <h2 id="keywords-title">Keyword highlighting</h2>
+        <button type="button" class="icon-button" data-dismiss="keywords-dialog" aria-label="Close keyword highlighting" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <div id="keyword-sets"></div>
+        <form id="keyword-form" class="dialog-fields">
+          <h3 id="keyword-editor-title">Add keyword set</h3>
+          <div class="field-row">
+            <label>Name<input id="keyword-name" maxlength="60" required autocomplete="off"></label>
+            <label class="checkbox-line"><input type="checkbox" id="keyword-enabled" checked> Enabled</label>
+          </div>
+          <label>Keywords<textarea id="keyword-rules" rows="6" placeholder="CPU load | #ff6b6b | bold&#10;ERROR | #ffcc00" spellcheck="false"></textarea></label>
+          <p>One keyword per line: <code>text | #rrggbb | bold | case</code>. Colour and flags are optional.</p>
+          <p class="form-error" id="keyword-error" role="alert" hidden></p>
+          <div class="inline-controls">
+            <button type="button" class="button small secondary" id="keyword-reset">New set</button>
+            <button type="submit" class="button primary small">Save set</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+    <dialog id="button-editor" aria-labelledby="button-editor-title">
+      <header class="dialog-header">
+        <h2 id="button-editor-title">Button bar</h2>
+        <button type="button" class="icon-button" data-dismiss="button-editor" aria-label="Close button bar" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <div id="user-buttons"></div>
+        <p id="button-status" role="status"></p>
+        <form id="button-form" class="dialog-fields">
+          <h3 id="button-form-title">New button</h3>
+          <label>Label<input id="button-label" maxlength="40" required autocomplete="off"></label>
+          <label>Text<textarea id="button-payload" rows="3" maxlength="12000" spellcheck="false" required></textarea></label>
+          <div class="field-row">
+            <label>Send to<select id="button-scope"><option value="active">Active session</option><option value="visible">Visible sessions</option><option value="all">All open sessions</option></select></label>
+            <label class="checkbox-line"><input type="checkbox" id="button-enter" checked> Append Enter</label>
+          </div>
+          <p class="form-error" id="button-error" role="alert" hidden></p>
+          <div class="inline-controls">
+            <button type="button" class="button small secondary" id="new-user-button">New button</button>
+            <button type="submit" class="button primary small">Save button</button>
+          </div>
+        </form>
+      </div>
+    </dialog>
+    <dialog id="known-hosts-dialog" aria-labelledby="known-hosts-title">
+      <header class="dialog-header">
+        <h2 id="known-hosts-title">Known hosts</h2>
+        <button type="button" class="icon-button" data-dismiss="known-hosts-dialog" aria-label="Close known hosts" data-icon="close"></button>
+      </header>
+      <div class="dialog-fields">
+        <div class="inline-controls">
+          <input id="known-hosts-search" type="search" aria-label="Filter known hosts" placeholder="Filter by host, key type, or fingerprint">
+          <button type="button" class="button small secondary" id="known-hosts-refresh">Refresh</button>
+        </div>
+        <div id="known-hosts-list" class="known-hosts-list"></div>
+        <p id="known-hosts-status" role="status"></p>
+        <p class="hint">Entries come from <code>~/.ssh/known_hosts</code>. Removing one leaves a comment so the change stays auditable.</p>
+      </div>
     </dialog>
     <dialog id="remove-dialog" aria-labelledby="remove-title">
       <div class="dialog-header"><h2 id="remove-title">Remove saved device?</h2></div>

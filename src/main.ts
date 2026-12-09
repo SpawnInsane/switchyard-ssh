@@ -8,10 +8,22 @@ import type { Endpoint, Profile, SerialOptions, SessionKind } from "./desktop";
 import { icon, type Icon } from "./icons";
 import { bindDeviceManager } from "./device-library";
 import { bindSavedSessions } from "./saved-sessions";
-import { bindCommandLibrary } from "./command-library";
+import { bindCommandLibrary, type CommandTarget } from "./command-library";
+import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { bindCredentialVault } from "./credential-vault";
-import { keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
+import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
+import { createHighlighter, type Highlighter } from "./highlight";
+import { bindKeywordEditor, keywords } from "./keyword-highlighting";
+import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
+import { bindCommandWindow, type SendScope } from "./command-window";
+import { bindButtonBar } from "./button-bar";
+import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import versionInfo from "./version.json";
+import { bindKnownHosts } from "./known-hosts";
+import { defaultLogSettings } from "./desktop";
+import type { LogSettings } from "./desktop";
+import { protocolInfo } from "./protocols";
 
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 for (const item of document.querySelectorAll<HTMLElement>("[data-icon]")) {
@@ -22,6 +34,7 @@ const dialog = element<HTMLDialogElement>("connection-dialog");
 const removeDialog = element<HTMLDialogElement>("remove-dialog");
 const form = element<HTMLFormElement>("connection-form");
 const formError = element("form-error");
+const quickSave = element<HTMLInputElement>("quick-save");
 const submit = element<HTMLButtonElement>("dialog-submit");
 const removeConfirm = element<HTMLButtonElement>("remove-confirm");
 const tabs = element("tabs");
@@ -48,7 +61,8 @@ const terminalFields = {
 let profiles: Profile[] = [];
 let profileRevision = 0;
 let editing: Profile | null = null;
-let dialogMode: "quick" | "device" = "quick";
+let dialogMode: "quick" | "device" | "defaults" = "quick";
+let connectionDefaults = readStored<Partial<Pick<Endpoint, "username" | "port" | "options" | "terminal">>>(keys.defaults, {});
 let libraryError = "";
 let layout: Layout = "tabs";
 let settings = readStored<TerminalSettings>(keys.settings, { theme: "dark", fontSize: 14, scrollback: 5000 });
@@ -57,6 +71,7 @@ let snapshots = readStored<Snapshot[]>(keys.snapshots, []);
 type SessionState = "starting" | "open" | "stopping" | "ended";
 interface Session extends SessionDescriptor {
   pane: HTMLElement;
+  originalName: string;
   terminal: Terminal;
   fit: FitAddon;
   find: SearchAddon;
@@ -68,11 +83,16 @@ interface Session extends SessionDescriptor {
   logging: boolean;
   logPath: string | null;
   logPending: boolean;
+  logSettings: LogSettings;
   received: Uint8Array;
   receivedTotal: number;
   inputHistory: string[];
   profileId: string | null;
   usingVault: boolean;
+  highlight: Highlighter;
+  logonRunner: LogonRunner | null;
+  pendingInitial: (() => void) | null;
+  decoder: TextDecoder;
 }
 const sessions: Session[] = [];
 const selectedSessions = new Set<Session>();
@@ -118,8 +138,15 @@ function destination(session: SessionDescriptor) {
   return session.endpoint ? address(session.endpoint) : "";
 }
 
-const sessionKinds: Record<SessionKind, string> = { ssh: "SSH", sftp: "SFTP", local: "Local shell", serial: "Serial" };
+const sessionKinds: Record<SessionKind, string> = {
+  ssh: "SSH", sftp: "SFTP", local: "Local shell", serial: "Serial", telnet: "Telnet", raw: "Raw TCP",
+};
 const credentialVault = bindCredentialVault();
+
+function profileKind(profile: Profile): SessionKind {
+  const protocol = profile.protocol;
+  return protocol === "sftp" || protocol === "telnet" || protocol === "raw" ? protocol : "ssh";
+}
 
 function renderDevices() {
   savedSessions.render();
@@ -148,10 +175,10 @@ async function refreshDevices() {
   }
 }
 
-function connectProfiles(devices: Profile[]) {
+function connectProfiles(devices: Profile[], kind: "ssh" | "sftp" = "ssh") {
   const used = sessions.filter((session) => session.state !== "ended").length;
   if (devices.length + used > 16) throw new Error("Choose fewer devices or close some sessions.");
-  for (const device of devices) openSession(device, device.name);
+  for (const device of devices) openSession(device, device.name, kind === "ssh" ? profileKind(device) : kind);
   requestAnimationFrame(() => fitTerminals(true));
 }
 
@@ -159,70 +186,113 @@ function renderDevice(profile: Profile) {
   const row = make("div", "device");
   const connect = make("button", "device-connect");
   connect.type = "button";
-  connect.title = `Connect to ${profile.name}`;
-  connect.setAttribute("aria-label", connect.title);
+  connect.title = `Double-click to connect to ${profile.name}`;
+  connect.setAttribute("aria-label", profile.name);
   const emblem = make("span", "device-icon");
   emblem.innerHTML = icon("device");
   const label = make("span", "device-label");
   label.append(make("span", "device-name", profile.name), make("span", "device-address", address(profile)));
   connect.append(emblem, label);
-  connect.addEventListener("click", () => openSession(profile, profile.name));
   const edit = iconButton("icon-button device-edit", "edit", `Edit ${profile.name}`);
   edit.addEventListener("click", () => showDialog("device", profile));
   const transfer = iconButton("icon-button device-edit", "transfer", `Open SFTP for ${profile.name}`);
   transfer.addEventListener("click", () => openSession(profile, profile.name, "sftp"));
+  if (profile.description) connect.title += ` · ${profile.description}`;
   row.append(connect, transfer, edit);
   return row;
 }
 
-function showDialog(mode: "quick" | "device", profile: Profile | null = null, group = "") {
+function showDialog(
+  mode: typeof dialogMode,
+  profile: Profile | null = null,
+  group = "",
+  draft?: { endpoint: Endpoint; name: string },
+) {
   dialogMode = mode;
   editing = profile;
   form.reset();
   (form.elements.namedItem("group") as HTMLInputElement).value = group;
   formError.hidden = true;
   const quick = mode === "quick";
-  const name = element<HTMLInputElement>("name");
-  element("field-name").hidden = quick;
-  element("field-group").hidden = quick;
+  const defaults = mode === "defaults";
+  const device = mode === "device";
+  updateProfileFields();
+  element("field-quick-save").hidden = !quick;
+  element("field-host").hidden = defaults;
+  element<HTMLInputElement>("host").required = !defaults;
+  element("reset-connection-defaults").hidden = !defaults;
   element("field-protocol").hidden = !quick;
-  element("field-credential").hidden = quick || !desktop.isDesktop();
+  element("field-device-protocol").hidden = !device;
+  element("field-credential").hidden = !device || !desktop.isDesktop();
   element<HTMLSelectElement>("protocol").value = "ssh";
+  element<HTMLSelectElement>("device-protocol").value = "ssh";
   element<HTMLDetailsElement>("connection-options").open = false;
   element<HTMLDetailsElement>("device-terminal-options").open = false;
+  element<HTMLDetailsElement>("device-logon-options").open = false;
+  element<HTMLDetailsElement>("device-logging-options").open = false;
   element("delete-device").hidden = !profile;
-  name.required = !quick;
-  element("dialog-title").textContent = quick ? "Quick connect" : profile ? "Edit device" : "Add device";
-  submit.textContent = quick ? "Connect" : "Save device";
+  element("dialog-title").textContent = defaults ? "Connection defaults" : quick ? "Quick connect" : profile ? "Edit device" : "Add device";
+  submit.textContent = defaults ? "Save defaults" : quick ? "Connect" : "Save device";
   if (profile) {
-    for (const key of ["name", "host", "username", "port", "group"] as const) {
+    element<HTMLSelectElement>("device-protocol").value = profile.protocol ?? "ssh";
+    for (const key of ["name", "description", "host", "group"] as const) {
       const field = form.elements.namedItem(key) as HTMLInputElement;
       field.value = String(profile[key] ?? "");
     }
-    for (const [key, value] of Object.entries(profile.options ?? {})) {
-      const field = form.elements.namedItem(key);
-      if (!(field instanceof HTMLInputElement)) continue;
-      if (field.type === "checkbox") field.checked = value === true;
-      else field.value = String(value ?? "");
-    }
-    for (const key of Object.keys(terminalFields) as (keyof typeof terminalFields)[]) {
-      const field = form.elements.namedItem(terminalFields[key]) as HTMLInputElement | HTMLSelectElement;
-      const value = profile.terminal?.[key];
-      field.value = key === "term" && value === "xterm-256color" ? "" : String(value ?? "");
-    }
-    const forward = profile.options?.tcpForward;
-    if (forward) {
-      forwardDirection.value = forward.direction;
-      (form.elements.namedItem("forwardHost") as HTMLInputElement).value = forward.targetHost;
-      (form.elements.namedItem("listenPort") as HTMLInputElement).value = String(forward.listenPort);
-      (form.elements.namedItem("targetPort") as HTMLInputElement).value = String(forward.targetPort);
-    }
   }
-  if (!quick) credentialVault.showForDevice(profile?.credentialId ?? null);
+  if (draft) {
+    element<HTMLInputElement>("name").value = draft.name;
+    element<HTMLInputElement>("host").value = draft.endpoint.host;
+  }
+  const template = profile ?? draft?.endpoint ?? connectionDefaults;
+  for (const key of ["username", "port"] as const) {
+    (form.elements.namedItem(key) as HTMLInputElement).value = String(template[key] ?? "");
+  }
+  for (const [key, value] of Object.entries(template.options ?? {})) {
+    const field = form.elements.namedItem(key);
+    if (!(field instanceof HTMLInputElement)) continue;
+    if (field.type === "checkbox") field.checked = value === true;
+    else field.value = String(value ?? "");
+  }
+  for (const key of Object.keys(terminalFields) as (keyof typeof terminalFields)[]) {
+    const field = form.elements.namedItem(terminalFields[key]) as HTMLInputElement | HTMLSelectElement;
+    const value = template.terminal?.[key];
+    field.value = key === "term" && value === "xterm-256color" ? "" : String(value ?? "");
+  }
+  const forward = template.options?.tcpForward;
+  if (forward) {
+    forwardDirection.value = forward.direction;
+    (form.elements.namedItem("forwardHost") as HTMLInputElement).value = forward.targetHost;
+    (form.elements.namedItem("listenPort") as HTMLInputElement).value = String(forward.listenPort);
+    (form.elements.namedItem("targetPort") as HTMLInputElement).value = String(forward.targetPort);
+  }
+  const logon = profile?.logon ?? emptyLogonActions();
+  (form.elements.namedItem("initialCommand") as HTMLInputElement).value = logon.initialCommand;
+  (form.elements.namedItem("sendInitialCarriageReturn") as HTMLInputElement).checked = logon.sendInitialCarriageReturn;
+  (form.elements.namedItem("expectSend") as HTMLTextAreaElement).value = formatExpectSend(logon.expectSend);
+  const logging = profile?.logging ?? defaultLogSettings();
+  (form.elements.namedItem("logMode") as HTMLSelectElement).value = logging.mode;
+  (form.elements.namedItem("logFilename") as HTMLInputElement).value = logging.filename;
+  (form.elements.namedItem("logStartOnConnect") as HTMLInputElement).checked = logging.startOnConnect;
+  (form.elements.namedItem("logTimestamp") as HTMLInputElement).checked = logging.timestamp;
+  (form.elements.namedItem("logMidnightRollover") as HTMLInputElement).checked = logging.midnightRollover;
+  (form.elements.namedItem("logUniqueName") as HTMLInputElement).checked = logging.uniqueName;
+  (form.elements.namedItem("logAppend") as HTMLInputElement).checked = logging.append;
+  if (device) credentialVault.showForDevice(profile?.credentialId ?? null);
   updateForwardFields();
+  updateProtocolHint();
   dialog.showModal();
-  element<HTMLInputElement>(quick ? "host" : "name").focus();
+  if (defaults) (form.elements.namedItem("username") as HTMLInputElement).focus();
+  else element<HTMLInputElement>(quick ? "host" : "name").focus();
 }
+
+function updateProfileFields() {
+  const show = dialogMode === "device" || (dialogMode === "quick" && quickSave.checked);
+  for (const id of ["field-name", "field-group", "field-description"]) element(id).hidden = !show;
+  element<HTMLInputElement>("name").required = show;
+}
+
+quickSave.addEventListener("change", updateProfileFields);
 
 function updateForwardFields() {
   const fields = element("forward-fields");
@@ -230,6 +300,20 @@ function updateForwardFields() {
   for (const input of fields.querySelectorAll("input")) input.required = !fields.hidden;
 }
 forwardDirection.addEventListener("change", updateForwardFields);
+
+const deviceProtocol = element<HTMLSelectElement>("device-protocol");
+const quickProtocol = element<HTMLSelectElement>("protocol");
+function updateProtocolHint() {
+  const select = dialogMode === "quick" ? quickProtocol : deviceProtocol;
+  const info = protocolInfo(select.value as SessionKind);
+  const port = form.elements.namedItem("port") as HTMLInputElement;
+  port.placeholder = info ? `Default ${info.defaultPort}` : "SSH default";
+  if (dialogMode === "device") {
+    element("field-credential").hidden = !desktop.isDesktop() || !info?.vault;
+  }
+}
+deviceProtocol.addEventListener("change", updateProtocolHint);
+quickProtocol.addEventListener("change", updateProtocolHint);
 form.addEventListener("invalid", (event) => {
   const target = event.target;
   if (!(target instanceof HTMLElement)) return;
@@ -237,14 +321,45 @@ form.addEventListener("invalid", (event) => {
   if (options) options.open = true;
 }, { capture: true });
 
+function readLogonFields(fields: FormData): LogonActions {
+  const parsed = parseExpectSend(String(fields.get("expectSend") ?? ""));
+  if (parsed.error) throw new Error(parsed.error);
+  return {
+    initialCommand: String(fields.get("initialCommand") ?? "").trim(),
+    sendInitialCarriageReturn: fields.has("sendInitialCarriageReturn"),
+    expectSend: parsed.steps,
+  };
+}
+
+function readLoggingFields(fields: FormData): LogSettings {
+  const filename = String(fields.get("logFilename") ?? "").trim();
+  if ([...filename].length > 120 || /[\\/:*?"<>|\u0000-\u001f]/.test(filename) || filename.startsWith(".")) {
+    throw new Error("Use a log file name without folders, colons, or control characters.");
+  }
+  return {
+    ...defaultLogSettings(),
+    mode: fields.get("logMode") === "screen" ? "screen" : "raw",
+    filename,
+    startOnConnect: fields.has("logStartOnConnect"),
+    timestamp: fields.has("logTimestamp"),
+    midnightRollover: fields.has("logMidnightRollover"),
+    uniqueName: fields.has("logUniqueName"),
+    append: fields.has("logAppend"),
+  };
+}
+
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   const fields = new FormData(form);
   const value = (key: string) => String(fields.get(key) ?? "").trim();
   const number = (key: string) => value(key) ? Number(value(key)) : null;
   let terminal: Endpoint["terminal"];
+  let logon: LogonActions;
+  let logging: LogSettings;
   try {
     terminal = readTerminalPreferences(Object.fromEntries(Object.entries(terminalFields).map(([key, name]) => [key, value(name)])));
+    logon = readLogonFields(fields);
+    logging = readLoggingFields(fields);
   } catch (error) {
     formError.textContent = errorMessage(error);
     formError.hidden = false;
@@ -255,6 +370,8 @@ form.addEventListener("submit", async (event) => {
     username: value("username"),
     port: number("port"),
     terminal,
+    logon,
+    logging,
     credentialId: dialogMode === "device" ? value("credentialId") || null : null,
     options: {
       identityFile: value("identityFile"), certificateFile: value("certificateFile"), jumpHost: value("jumpHost"),
@@ -266,9 +383,15 @@ form.addEventListener("submit", async (event) => {
       } : null,
     },
   };
-  if (dialogMode === "quick") {
+  const quick = dialogMode === "quick";
+  const kind = element<HTMLSelectElement>("protocol").value as SessionKind;
+  if (quick && availableSessionSlots() < 1) {
+    formError.textContent = "Close a session before connecting.";
+    formError.hidden = false;
+    return;
+  }
+  if (quick && !quickSave.checked) {
     dialog.close();
-    const kind = element<HTMLSelectElement>("protocol").value === "sftp" ? "sftp" : "ssh";
     openSession(endpoint, endpoint.host || "SSH session", kind);
     return;
   }
@@ -276,9 +399,24 @@ form.addEventListener("submit", async (event) => {
   submit.disabled = true;
   formError.hidden = true;
   try {
-    setProfiles(await desktop.saveProfile(editing?.id ?? null, { ...endpoint, name: value("name"), group: value("group") }));
+    if (dialogMode === "defaults") {
+      const { username, port, options, terminal } = await desktop.validateEndpoint({ ...endpoint, host: "localhost" });
+      const next = { username, port, options, terminal };
+      localStorage.setItem(keys.defaults, JSON.stringify(next));
+      connectionDefaults = next;
+      dialog.close();
+      message("Connection defaults saved.");
+      return;
+    }
+    const protocol = (quick ? kind : element<HTMLSelectElement>("device-protocol").value) as SessionKind;
+    const saved = await desktop.saveProfile(editing?.id ?? null, {
+      ...endpoint, name: value("name"), group: value("group"), description: value("description"), protocol,
+    });
+    setProfiles(saved);
     dialog.close();
     renderDevices();
+    const added = saved.at(-1);
+    if (quick && added) openSession(added, added.name, kind);
   } catch (error) {
     formError.textContent = errorMessage(error);
     formError.hidden = false;
@@ -287,25 +425,38 @@ form.addEventListener("submit", async (event) => {
   }
 });
 
-element("delete-device").addEventListener("click", () => {
-  if (!editing) return;
-  element("remove-description").textContent = `Remove ${editing.name} from the device library?`;
+let removingProfile: Profile | null = null;
+
+function confirmRemoveProfile(profile: Profile) {
+  removingProfile = profile;
+  element("remove-description").textContent = `Remove ${profile.name} from the device library?`;
   removeDialog.showModal();
   element("remove-cancel").focus();
+}
+
+element("delete-device").addEventListener("click", () => {
+  if (editing) confirmRemoveProfile(editing);
 });
-element("remove-cancel").addEventListener("click", () => removeDialog.close());
+element("remove-cancel").addEventListener("click", () => {
+  if (!removeConfirm.disabled) removeDialog.close();
+});
 removeConfirm.addEventListener("click", async () => {
-  if (!editing) return;
+  if (!removingProfile || removeConfirm.disabled) return;
+  const profile = removingProfile;
   removeConfirm.disabled = true;
   try {
-    setProfiles(await desktop.deleteProfile(editing.id));
+    setProfiles(await desktop.deleteProfile(profile.id));
     removeDialog.close();
-    dialog.close();
+    if (dialog.open) dialog.close();
     renderDevices();
   } catch (error) {
     removeDialog.close();
-    formError.textContent = errorMessage(error);
-    formError.hidden = false;
+    if (dialog.open) {
+      formError.textContent = errorMessage(error);
+      formError.hidden = false;
+    } else {
+      message(errorMessage(error));
+    }
   } finally {
     removeConfirm.disabled = false;
   }
@@ -377,6 +528,7 @@ function renderSessionStatus() {
   logPathButton.hidden = !active?.logPath;
   logPathButton.textContent = active?.logging ? "Recording · Log file" : "Log file";
   element<HTMLButtonElement>("export-transcript").disabled = !active;
+  element<HTMLButtonElement>("print-transcript").disabled = !active;
   element<HTMLButtonElement>("terminal-find").disabled = !active;
   element<HTMLButtonElement>("terminal-hex").disabled = !active;
   element<HTMLButtonElement>("compose-terminal").disabled = active?.state !== "open";
@@ -392,6 +544,8 @@ function renderSessions() {
     const selected = session === active;
     session.pane.hidden = layout === "tabs" && !selected;
     session.pane.classList.toggle("selected", selected);
+    session.pane.querySelector<HTMLElement>(".tile-label")!.textContent =
+      session.kind === "sftp" ? `SFTP · ${session.name}` : session.name;
     const tab = make("div", `tab${selected ? " selected" : ""}`);
     const select = make("button", "tab-select");
     select.type = "button";
@@ -403,6 +557,7 @@ function renderSessions() {
     select.addEventListener("click", () => selectSession(session));
     const close = iconButton("icon-button tab-close", "close", `Close ${session.name}`);
     close.addEventListener("click", () => void removeSession(session));
+    bindContextMenu(tab, select, (event, anchor) => showSessionMenu(event, anchor, session));
     tab.append(select, close);
     tabs.append(tab);
   }
@@ -428,7 +583,10 @@ function rememberOpenDevices() {
 }
 
 function restoreOpenDevices() {
-  if (settings.reopenDevices && desktop.isDesktop()) {
+  const startup = snapshots.find((snapshot) => snapshot.startup);
+  if (startup && desktop.isDesktop()) {
+    openSnapshot(startup);
+  } else if (settings.reopenDevices && desktop.isDesktop()) {
     const stored = readStored<ReopenDevice[]>(keys.reopen, []);
     const entries = Array.isArray(stored) ? stored : [];
     const saved = new Map(profiles.map((profile) => [profile.id, profile]));
@@ -487,6 +645,48 @@ function queueInput(session: Session, bytes: Uint8Array) {
   });
 }
 
+function startLogon(session: Session, actions: LogonActions) {
+  const send = (text: string) => queueInput(session, new TextEncoder().encode(text));
+  const sendInitial = () => {
+    const command = actions.initialCommand.trim();
+    if (command) send(`${command.replace(/\r?\n$/, "")}\r`);
+  };
+  if (actions.sendInitialCarriageReturn) send("\r");
+  if (!actions.expectSend.length) {
+    if (actions.initialCommand.trim()) session.pendingInitial = sendInitial;
+    return;
+  }
+  const runner = new LogonRunner(actions.expectSend, {
+    onSend: (text) => send(text),
+    onTimeout: (step) => {
+      session.terminal.writeln(`\r\n[Switchyard] Logon automation timed out waiting for "${step.expect}".`);
+    },
+    onDone: () => {
+      session.logonRunner = null;
+      sendInitial();
+    },
+  });
+  session.logonRunner = runner;
+  runner.start();
+}
+
+async function beginLogging(session: Session) {
+  if (!session.id || session.logging || session.logPending) return;
+  session.logPending = true;
+  renderSessionStatus();
+  try {
+    const path = await desktop.setLogging(session.id, true, session.logSettings);
+    if (session.state !== "open" || session.removed) return;
+    session.logging = Boolean(path);
+    if (path) session.logPath = path;
+  } catch (error) {
+    session.terminal.writeln(`\r\n[Switchyard] ${errorMessage(error)}`);
+  } finally {
+    session.logPending = false;
+    renderSessionStatus();
+  }
+}
+
 function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
   const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
@@ -513,13 +713,18 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   pane.append(paneLabel, surface);
   panes.append(pane);
   const session: Session = {
-    endpoint, name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
+    endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
     id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
+    logSettings: endpoint?.logging ?? defaultLogSettings(),
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
     usingVault: useVault && Boolean(endpoint?.credentialId),
+    highlight: createHighlighter(() => keywords.rules()),
+    logonRunner: null, pendingInitial: null, decoder: new TextDecoder(),
   };
   paneLabel.addEventListener("click", () => selectSession(session));
+  bindContextMenu(paneLabel, paneLabel, (event, anchor) => showSessionMenu(event, anchor, session));
+  bindContextMenu(surface, surface, (event, anchor) => showTerminalMenu(event, anchor, session));
   surface.addEventListener("pointerdown", () => {
     if (session !== active) selectSession(session, false);
   });
@@ -548,13 +753,20 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     }
   });
 
-  if (session.usingVault) terminal.writeln("[Switchyard] Using a saved password. The device's host key must already be trusted.");
+  if (session.usingVault) terminal.writeln("[Switchyard] Using a saved password. Verify the host key if prompted.");
   void desktop.startSession(endpoint, kind, serial, session.usingVault, session.profileId, terminalSize(session), (event) => {
     if (session.removed) return;
     if (event.type === "output") {
       const bytes = Uint8Array.from(atob(event.data), (byte) => byte.charCodeAt(0));
       recordBytes(session, bytes);
-      terminal.write(bytes);
+      terminal.write(session.highlight.feed(bytes));
+      const text = session.decoder.decode(bytes, { stream: true });
+      if (text && session.logonRunner) session.logonRunner.feed(text);
+      if (session.pendingInitial) {
+        const start = session.pendingInitial;
+        session.pendingInitial = null;
+        start();
+      }
     } else if (event.type === "logError") {
       session.logging = false;
       session.detail = event.message;
@@ -580,6 +792,10 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
         renderSessionStatus();
       }
     });
+    if (endpoint?.logon && (endpoint.logon.expectSend.length || endpoint.logon.initialCommand || endpoint.logon.sendInitialCarriageReturn)) {
+      startLogon(session, endpoint.logon);
+    }
+    if (session.logSettings.startOnConnect) void beginLogging(session);
   }).catch((error: unknown) => {
     if (!session.removed) endSession(session, errorMessage(error));
   });
@@ -590,6 +806,9 @@ function endSession(session: Session, detail: string) {
   session.state = "ended";
   session.id = null;
   session.logging = false;
+  session.logonRunner?.cancel();
+  session.logonRunner = null;
+  session.pendingInitial = null;
   session.detail = detail;
   session.terminal.writeln(`\r\n[Switchyard] ${detail}`);
   renderSessions();
@@ -631,6 +850,12 @@ async function removeSession(session: Session) {
       status.textContent = errorMessage(error);
     }
   }
+}
+
+function reconnectSession(session: Session, useVault = session.usingVault) {
+  const { endpoint, name, kind, serial } = session;
+  void removeSession(session);
+  openSession(endpoint, name, kind, serial ?? null, useVault);
 }
 
 function changeLayout(next: Layout) {
@@ -740,15 +965,153 @@ pasteDialog.addEventListener("close", () => {
   pasteSession = null;
 });
 
+const renameTabDialog = element<HTMLDialogElement>("rename-tab-dialog");
+const renameTabName = element<HTMLInputElement>("rename-tab-name");
+const renameTabError = element("rename-tab-error");
+let renamingTab: Session | null = null;
+
+function renameTab(session: Session) {
+  renamingTab = session;
+  renameTabName.value = session.name;
+  renameTabError.hidden = true;
+  renameTabDialog.showModal();
+  renameTabName.select();
+}
+
+element("rename-tab-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (!renamingTab || renamingTab.removed) {
+    renameTabDialog.close();
+    return;
+  }
+  const name = renameTabName.value.trim();
+  if (!name || /\p{Cc}/u.test(name)) {
+    renameTabError.textContent = "Enter a tab name without control characters.";
+    renameTabError.hidden = false;
+    return;
+  }
+  renamingTab.name = name;
+  renameTabDialog.close();
+  renderSessions();
+});
+
+function assertSessionReady(session: Session) {
+  if (session.removed || session.state !== "open") throw new Error("This session is no longer open.");
+}
+
+function commandTarget(session: Session): CommandTarget {
+  const ready = () => !session.removed && session.state === "open";
+  return {
+    ready,
+    review: (name, body) => {
+      assertSessionReady(session);
+      reviewInput(session, body, false, name);
+    },
+  };
+}
+
+function showSessionMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
+  const profile = profiles.find(({ id }) => id === session.profileId);
+  const endpoint = session.endpoint;
+  const reconnect = session.state === "ended";
+  const edits: ContextAction[] = [
+    { label: "Rename tab…", run: () => renameTab(session) },
+    { label: "Reset tab name", disabled: session.name === session.originalName, run: () => {
+      session.name = session.originalName;
+      renderSessions();
+    } },
+  ];
+  if (profile) edits.push({ label: "Edit saved session…", run: () => showDialog("device", profile) });
+  else if (endpoint && !session.profileId) edits.push({
+    label: "Save as session…", run: () => showDialog("device", null, "", { endpoint, name: session.name }),
+  });
+  openContextMenu(event, anchor, session.name, [
+    [
+      {
+        label: reconnect ? "Reconnect" : "Disconnect",
+        disabled: reconnect ? availableSessionSlots() < 1 : session.state !== "open",
+        run: () => {
+          if (session.removed) return;
+          if (!reconnect && session.state === "open") return disconnect(session);
+          if (!reconnect || session.state !== "ended") return;
+          if (availableSessionSlots() < 1) throw new Error("Close a session before reconnecting.");
+          reconnectSession(session);
+        },
+      },
+      { label: "Clone session", disabled: availableSessionSlots() < 1, run: () => {
+        if (session.removed || availableSessionSlots() < 1) return;
+        openSession(endpoint, session.name, session.kind, session.serial ?? null, session.usingVault);
+      } },
+      ...(session.kind === "ssh" && endpoint ? [{ label: "Open SFTP", disabled: availableSessionSlots() < 1, run: () => {
+        if (session.removed || availableSessionSlots() < 1) return;
+        openSession(endpoint, session.name, "sftp", null, session.usingVault);
+      } }] : []),
+    ],
+    edits,
+    [
+      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+        assertSessionReady(session);
+        commandLibrary.open(commandTarget(session));
+      } },
+      { label: "Save transcript…", run: () => session.removed ? undefined : saveText("transcript", getTranscript(session.terminal)) },
+      { label: "Close tab", run: () => removeSession(session) },
+    ],
+  ], (error) => message(errorMessage(error)));
+}
+
+function showTerminalMenu(event: MouseEvent | KeyboardEvent, anchor: HTMLElement, session: Session) {
+  const selection = session.terminal.getSelection();
+  openContextMenu(event, anchor, session.name, [
+    [
+      { label: "Copy selection", disabled: !selection, run: () => navigator.clipboard.writeText(selection) },
+      { label: "Review clipboard paste…", disabled: session.state !== "open", run: async () => {
+        assertSessionReady(session);
+        const text = await navigator.clipboard.readText();
+        assertSessionReady(session);
+        if (text) reviewInput(session, text, true);
+      } },
+      { label: "Select all output", run: () => {
+        if (!session.removed) session.terminal.selectAll();
+      } },
+    ],
+    [
+      { label: "Find in terminal…", run: () => {
+        if (session.removed) return;
+        selectSession(session, false);
+        showFind();
+      } },
+      { label: "Compose input…", disabled: session.state !== "open", run: () => {
+        assertSessionReady(session);
+        reviewInput(session);
+      } },
+      { label: "Saved commands…", disabled: session.state !== "open", run: () => {
+        assertSessionReady(session);
+        commandLibrary.open(commandTarget(session));
+      } },
+    ],
+  ], (error) => message(errorMessage(error)));
+}
+
 const sessionList = element("session-list");
 const sessionFilter = element<HTMLInputElement>("session-filter");
 const snapshotName = element<HTMLInputElement>("snapshot-name");
 const snapshotList = element<HTMLSelectElement>("workspaces");
 const workspaceError = element("workspace-error");
 
+function availableSessionSlots() {
+  return 16 - sessions.filter((session) => session.state !== "ended").length;
+}
+
 function updateBatchButtons() {
-  element<HTMLButtonElement>("disconnect-selected").disabled = ![...selectedSessions].some((session) => session.state === "open");
-  element<HTMLButtonElement>("close-selected").disabled = selectedSessions.size === 0;
+  const selected = [...selectedSessions];
+  element<HTMLButtonElement>("disconnect-selected").disabled = !selected.some((session) => session.state === "open");
+  element<HTMLButtonElement>("close-selected").disabled = !selected.length;
+  const reconnectCount = selected.filter((session) => session.state === "ended").length;
+  element<HTMLButtonElement>("reconnect-selected").disabled = reconnectCount === 0 || reconnectCount > availableSessionSlots();
+  element<HTMLButtonElement>("clone-selected").disabled = selected.length !== 1 || availableSessionSlots() < 1;
+  const index = selected.length === 1 ? sessions.indexOf(selected[0]) : -1;
+  element<HTMLButtonElement>("move-session-earlier").disabled = index < 1;
+  element<HTMLButtonElement>("move-session-later").disabled = index < 0 || index >= sessions.length - 1;
 }
 
 function renderSessionManager() {
@@ -781,17 +1144,35 @@ function renderSessionManager() {
   }
   if (!visible.length) sessionList.append(make("p", "library-message", needle ? "No matching sessions." : "No sessions."));
   updateBatchButtons();
-  element<HTMLButtonElement>("save-workspace").disabled = sessions.length === 0;
+  updateSnapshotActions();
 }
 
-function renderSnapshots() {
-  const current = snapshotList.value;
+function selectedSnapshot() {
+  return snapshots.find((snapshot) => snapshot.name === snapshotList.value);
+}
+
+function updateSnapshotActions() {
+  const snapshot = selectedSnapshot();
+  const canCapture = sessions.length > 0 && sessions.length <= 16;
+  element<HTMLButtonElement>("save-workspace").disabled = !canCapture;
+  for (const id of ["restore-workspace", "delete-workspace", "rename-workspace", "duplicate-workspace"]) {
+    element<HTMLButtonElement>(id).disabled = !snapshot;
+  }
+  element<HTMLButtonElement>("update-workspace").disabled = !snapshot || !canCapture;
+  const startup = element<HTMLButtonElement>("startup-workspace");
+  startup.disabled = !snapshot || !desktop.isDesktop();
+  startup.textContent = snapshot?.startup ? "Clear startup layout" : "Open on startup";
+}
+
+function renderSnapshots(selected = snapshotList.value) {
   snapshotList.replaceChildren();
-  for (const snapshot of snapshots) snapshotList.add(new Option(snapshot.name, snapshot.name));
-  if (snapshots.some((snapshot) => snapshot.name === current)) snapshotList.value = current;
+  for (const snapshot of snapshots) {
+    const label = snapshot.startup ? `${snapshot.name} (startup)` : snapshot.name;
+    snapshotList.add(new Option(label, snapshot.name));
+  }
+  if (snapshots.some((snapshot) => snapshot.name === selected)) snapshotList.value = selected;
   snapshotList.disabled = snapshots.length === 0;
-  element<HTMLButtonElement>("restore-workspace").disabled = !snapshots.length;
-  element<HTMLButtonElement>("delete-workspace").disabled = !snapshots.length;
+  updateSnapshotActions();
 }
 
 function setWorkspaceError(message: string) {
@@ -799,8 +1180,42 @@ function setWorkspaceError(message: string) {
   workspaceError.hidden = !message;
 }
 
+function persistSnapshots(next: Snapshot[], selected?: string) {
+  try {
+    localStorage.setItem(keys.snapshots, JSON.stringify(next));
+    snapshots = next;
+    setWorkspaceError("");
+    renderSnapshots(selected);
+    return true;
+  } catch (error) {
+    setWorkspaceError(errorMessage(error));
+    return false;
+  }
+}
+
+function newSnapshotName() {
+  const name = snapshotName.value.trim();
+  if (name && !snapshots.some((snapshot) => snapshot.name.toLowerCase() === name.toLowerCase())) return name;
+  setWorkspaceError(name ? "A layout with that name already exists." : "Enter a name for this layout.");
+  snapshotName.focus();
+  return null;
+}
+
+function captureSnapshot(name: string): Snapshot {
+  return { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial, usingVault }) =>
+    ({ endpoint, kind, name, serial, useVault: usingVault })) };
+}
+
+function openSnapshot(snapshot: Snapshot) {
+  changeLayout(snapshot.layout);
+  for (const { endpoint, kind, name, serial, useVault } of snapshot.sessions) {
+    openSession(endpoint, name, kind, serial ?? null, useVault ?? true);
+  }
+}
+
 element("manage-sessions").addEventListener("click", () => {
   selectedSessions.clear();
+  snapshotName.value = "";
   sessionFilter.value = "";
   setWorkspaceError("");
   renderSessionManager();
@@ -809,6 +1224,10 @@ element("manage-sessions").addEventListener("click", () => {
   sessionFilter.focus();
 });
 sessionFilter.addEventListener("input", renderSessionManager);
+snapshotList.addEventListener("change", () => {
+  setWorkspaceError("");
+  updateSnapshotActions();
+});
 element("disconnect-selected").addEventListener("click", () => {
   const targets = [...selectedSessions].filter((session) => session.state === "open");
   selectedSessions.clear();
@@ -817,44 +1236,77 @@ element("disconnect-selected").addEventListener("click", () => {
 element("close-selected").addEventListener("click", () => {
   for (const session of [...selectedSessions]) void removeSession(session);
 });
+element("reconnect-selected").addEventListener("click", () => {
+  const targets = [...selectedSessions].filter((session) => session.state === "ended");
+  if (!targets.length || targets.length > availableSessionSlots()) return;
+  manager.close();
+  for (const session of targets) reconnectSession(session);
+});
+element("clone-selected").addEventListener("click", () => {
+  const [session] = selectedSessions;
+  if (selectedSessions.size !== 1 || availableSessionSlots() < 1) return;
+  manager.close();
+  openSession(session.endpoint, session.name, session.kind, session.serial ?? null, session.usingVault);
+});
+function moveSelectedSession(offset: -1 | 1) {
+  const [session] = selectedSessions;
+  if (selectedSessions.size !== 1) return;
+  const index = sessions.indexOf(session);
+  const next = index + offset;
+  if (!sessions[next]) return;
+  const neighbor = sessions[next];
+  sessions[index] = neighbor;
+  sessions[next] = session;
+  if (offset < 0) panes.insertBefore(session.pane, neighbor.pane);
+  else panes.insertBefore(neighbor.pane, session.pane);
+  renderSessions();
+  fitTerminals();
+}
+
+element("move-session-earlier").addEventListener("click", () => moveSelectedSession(-1));
+element("move-session-later").addEventListener("click", () => moveSelectedSession(1));
 element("save-workspace").addEventListener("click", () => {
-  const name = snapshotName.value.trim();
-  if (!name || snapshots.some((snapshot) => snapshot.name === name)) {
-    setWorkspaceError(name ? "A layout with that name already exists." : "Enter a name for this layout.");
-    snapshotName.focus();
-    return;
-  }
-  if (sessions.length > 16) {
-    setWorkspaceError("A snapshot can store up to 16 sessions.");
-    return;
-  }
-  snapshots = [...snapshots, { name, layout, sessions: sessions.map(({ endpoint, kind, name, serial, usingVault }) =>
-    ({ endpoint, kind, name, serial, useVault: usingVault })) }];
-  localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
-  snapshotName.value = "";
-  setWorkspaceError("");
-  renderSnapshots();
-  snapshotList.value = name;
+  const name = newSnapshotName();
+  if (name && persistSnapshots([...snapshots, captureSnapshot(name)], name)) snapshotName.value = "";
 });
 element("delete-workspace").addEventListener("click", () => {
-  snapshots = snapshots.filter((snapshot) => snapshot.name !== snapshotList.value);
-  localStorage.setItem(keys.snapshots, JSON.stringify(snapshots));
-  setWorkspaceError("");
-  renderSnapshots();
+  const snapshot = selectedSnapshot();
+  if (snapshot) persistSnapshots(snapshots.filter((entry) => entry !== snapshot));
+});
+element("rename-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  const name = newSnapshotName();
+  if (!snapshot || !name) return;
+  const next = snapshots.map((entry) => entry === snapshot ? { ...snapshot, name } : entry);
+  if (persistSnapshots(next, name)) snapshotName.value = "";
+});
+element("duplicate-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  const name = newSnapshotName();
+  if (!snapshot || !name) return;
+  const copy = { name, layout: snapshot.layout, sessions: snapshot.sessions };
+  if (persistSnapshots([...snapshots, copy], name)) snapshotName.value = "";
+});
+element("update-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  if (!snapshot) return;
+  const updated = { ...captureSnapshot(snapshot.name), startup: snapshot.startup };
+  persistSnapshots(snapshots.map((entry) => entry === snapshot ? updated : entry));
+});
+element("startup-workspace").addEventListener("click", () => {
+  const snapshot = selectedSnapshot();
+  if (!snapshot) return;
+  persistSnapshots(snapshots.map((entry) => ({ ...entry, startup: entry === snapshot && !snapshot.startup })));
 });
 element("restore-workspace").addEventListener("click", () => {
-  const snapshot = snapshots.find((entry) => entry.name === snapshotList.value);
+  const snapshot = selectedSnapshot();
   if (!snapshot) return;
-  const used = sessions.filter((session) => session.state !== "ended").length;
-  if (snapshot.sessions.length + used > 16) {
+  if (snapshot.sessions.length > availableSessionSlots()) {
     setWorkspaceError("Close some sessions to make room for this layout.");
     return;
   }
   manager.close();
-  changeLayout(snapshot.layout);
-  for (const { endpoint, kind, name, serial, useVault } of snapshot.sessions) {
-    openSession(endpoint, name, kind, serial ?? null, useVault ?? true);
-  }
+  openSnapshot(snapshot);
 });
 
 function message(text: string) {
@@ -868,7 +1320,7 @@ logToggle.addEventListener("click", async () => {
   session.logPending = true;
   renderSessionStatus();
   try {
-    const path = await desktop.setLogging(session.id, !session.logging);
+    const path = await desktop.setLogging(session.id, !session.logging, session.logSettings);
     if (session.state !== "open" || session.removed) return;
     session.logging = Boolean(path);
     if (path) session.logPath = path;
@@ -911,10 +1363,7 @@ element("export-transcript").addEventListener("click", () => {
   if (active) void saveText("transcript", getTranscript(active.terminal));
 });
 element("export-devices").addEventListener("click", () => {
-  void saveText("profiles", JSON.stringify({
-    version: 1,
-    devices: profiles.map(({ id: _, credentialId: _credentialId, ...fields }) => fields),
-  }, null, 2));
+  void saveText("profiles", buildDeviceBackup(profiles));
 });
 
 const importFile = element<HTMLInputElement>("import-file");
@@ -924,7 +1373,7 @@ importFile.addEventListener("change", async () => {
   importFile.value = "";
   if (!file) return;
   try {
-    if (file.size > 8 * 1024 * 1024) throw new Error("Choose a device backup under 8 MB.");
+    if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
     const entries = parseDevices(await file.text(), file.name);
     const before = profiles.length;
     setProfiles(await desktop.importProfiles(entries));
@@ -935,6 +1384,174 @@ importFile.addEventListener("change", async () => {
     message(`Import failed. ${errorMessage(error)}`);
   }
 });
+
+// ---- Update checks ------------------------------------------------------
+const appVersion = versionInfo.version;
+const updatePreferences = parseUpdatePreferences(localStorage.getItem(keys.updates));
+const updateDialog = element<HTMLDialogElement>("update-dialog");
+const updateStatus = element("update-status");
+const updateResult = element("update-result");
+const updateVersion = element("update-version");
+const updatePublished = element("update-published");
+const updateNotes = element("update-notes");
+const updateOpenButton = element<HTMLButtonElement>("update-open");
+const updateInstallButton = element<HTMLButtonElement>("update-install");
+const updateAuto = element<HTMLInputElement>("update-auto");
+const updatePrereleases = element<HTMLInputElement>("update-prereleases");
+const appVersionButton = element<HTMLButtonElement>("app-version");
+const appVersionNote = element("app-version-note");
+let availableUpdate: UpdateInfo | null = null;
+let updateCheckPending = false;
+
+appVersionNote.hidden = true;
+element("app-version-value").textContent = appVersion;
+element("update-current").textContent = `Installed version ${appVersion}.`;
+appVersionButton.title = `Switchyard SSH ${appVersion} — check for updates`;
+updateAuto.checked = updatePreferences.auto;
+updatePrereleases.checked = updatePreferences.prereleases;
+
+function persistUpdatePreferences() {
+  updatePreferences.auto = updateAuto.checked;
+  updatePreferences.prereleases = updatePrereleases.checked;
+  localStorage.setItem(keys.updates, JSON.stringify(updatePreferences));
+}
+
+function showUpdate(info: UpdateInfo | null) {
+  availableUpdate = info;
+  appVersionNote.hidden = !info;
+  updateOpenButton.disabled = !info;
+  updateInstallButton.disabled = !info || !desktop.isDesktop();
+  updateResult.hidden = !info;
+  if (!info) return;
+  updateVersion.textContent = `${info.tag}${info.prerelease ? " · pre-release" : ""}`;
+  updatePublished.textContent = publishedLabel(info.publishedAt);
+  updateNotes.textContent = notesPreview(info.notes) || "No release notes were published for this release.";
+}
+
+async function checkForUpdates(manual: boolean) {
+  if (updateCheckPending) return;
+  updateCheckPending = true;
+  const button = element<HTMLButtonElement>("update-check");
+  button.disabled = true;
+  updateStatus.textContent = "Checking GitHub for updates…";
+  try {
+    const info = await desktop.checkForUpdate(appVersion, updatePreferences.prereleases);
+    showUpdate(info);
+    updateStatus.textContent = describeUpdate(info, appVersion);
+    if (manual) message(describeUpdate(info, appVersion));
+  } catch (error) {
+    showUpdate(null);
+    updateStatus.textContent = errorMessage(error);
+  } finally {
+    updateCheckPending = false;
+    button.disabled = false;
+  }
+}
+
+function openUpdateDialog() {
+  updateDialog.showModal();
+  void checkForUpdates(false);
+}
+
+for (const trigger of [appVersionButton, element<HTMLButtonElement>("check-updates")]) {
+  trigger.addEventListener("click", openUpdateDialog);
+}
+element("update-check").addEventListener("click", () => void checkForUpdates(true));
+updateOpenButton.addEventListener("click", async () => {
+  if (!availableUpdate) return;
+  try {
+    await desktop.openReleasePage(availableUpdate.url);
+  } catch (error) {
+    updateStatus.textContent = errorMessage(error);
+  }
+});
+for (const input of [updateAuto, updatePrereleases]) {
+  input.addEventListener("change", () => {
+    const channelChanged = updatePrereleases.checked !== updatePreferences.prereleases;
+    persistUpdatePreferences();
+    if (channelChanged && updateDialog.open) void checkForUpdates(false);
+  });
+}
+
+const installDialog = element<HTMLDialogElement>("update-install-dialog");
+const installMessage = element("update-install-message");
+const installProgress = element("update-install-progress");
+const installBar = element<HTMLProgressElement>("update-download");
+const installStatus = element("update-install-status");
+const installError = element("update-install-error");
+const installConfirmButton = element<HTMLButtonElement>("update-install-confirm");
+const installCancelButton = element<HTMLButtonElement>("update-install-cancel");
+let installingUpdate = false;
+
+updateInstallButton.addEventListener("click", () => {
+  if (!availableUpdate) return;
+  installMessage.textContent = `Download and install ${availableUpdate.tag}? Switchyard SSH will verify the download against its update key, install it, and restart.`;
+  installProgress.hidden = true;
+  installBar.value = 0;
+  installBar.max = 100;
+  installStatus.textContent = "";
+  installError.textContent = "";
+  installError.hidden = true;
+  installConfirmButton.disabled = false;
+  installCancelButton.disabled = false;
+  installingUpdate = false;
+  installDialog.showModal();
+});
+
+installCancelButton.addEventListener("click", () => {
+  if (!installingUpdate) installDialog.close();
+});
+
+installConfirmButton.addEventListener("click", async () => {
+  if (!availableUpdate || installingUpdate) return;
+  installingUpdate = true;
+  installConfirmButton.disabled = true;
+  installCancelButton.disabled = true;
+  installProgress.hidden = false;
+  installError.hidden = true;
+  installStatus.textContent = "Starting the download…";
+  const target = availableUpdate.tag;
+  let received = 0;
+  let installing = false;
+  try {
+    await desktop.installUpdate(updatePreferences.prereleases, (event) => {
+      if (event.event === "started") {
+        installStatus.textContent = `Downloading ${event.version ?? target}…`;
+      } else if (event.event === "downloading") {
+        received += event.chunk ?? 0;
+        const progress = downloadProgress(received, event.total);
+        if (progress.percent === null) {
+          installBar.removeAttribute("value");
+        } else {
+          installBar.max = 100;
+          installBar.value = progress.percent;
+        }
+        installStatus.textContent = progress.text;
+      } else if (event.event === "installing") {
+        installing = true;
+        installBar.value = installBar.max;
+        installStatus.textContent = "Installing… Switchyard SSH will restart when the update is applied.";
+      }
+    });
+    installStatus.textContent = "Update installed. Restarting…";
+    message(`Installed ${target}.`);
+    window.setTimeout(() => void desktop.restartApp(), 1_200);
+  } catch (error) {
+    // Windows exits the app while its installer runs, so a dropped call is expected.
+    if (installing) {
+      installStatus.textContent = "Installing… Switchyard SSH will restart when the update is applied.";
+      return;
+    }
+    installError.textContent = errorMessage(error);
+    installError.hidden = false;
+    installConfirmButton.disabled = false;
+    installCancelButton.disabled = false;
+    installingUpdate = false;
+  }
+});
+if (desktop.isDesktop() && updatePreferences.auto) {
+  window.setTimeout(() => void checkForUpdates(false), 4_000);
+}
 
 const settingsDialog = element<HTMLDialogElement>("settings-dialog");
 const selectedTheme = element<HTMLSelectElement>("terminal-theme");
@@ -1076,18 +1693,27 @@ findBar.addEventListener("keydown", (event) => {
 sessionAction.addEventListener("click", () => {
   if (!active) return;
   if (active.state === "ended") {
-    const { endpoint, name, kind, serial, usingVault } = active;
-    void removeSession(active);
-    openSession(endpoint, name, kind, serial ?? null, usingVault);
+    reconnectSession(active);
   } else {
     void disconnect(active);
   }
 });
 manualConnect.addEventListener("click", () => {
   if (active?.state !== "ended" || !active.usingVault) return;
-  const { endpoint, name, kind, serial } = active;
-  void removeSession(active);
-  openSession(endpoint, name, kind, serial ?? null, false);
+  reconnectSession(active, false);
+});
+element("connection-defaults").addEventListener("click", () => showDialog("defaults"));
+element("reset-connection-defaults").addEventListener("click", () => {
+  if (submit.disabled) return;
+  try {
+    localStorage.removeItem(keys.defaults);
+    connectionDefaults = {};
+    dialog.close();
+    message("Connection defaults restored.");
+  } catch (error) {
+    formError.textContent = errorMessage(error);
+    formError.hidden = false;
+  }
 });
 element("quick-connect").addEventListener("click", () => showDialog("quick"));
 for (const id of ["add-device", "welcome-add"]) {
@@ -1108,22 +1734,62 @@ const savedSessions = bindSavedSessions({
   list: () => profiles,
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),
+  moveEntries: async (folders, ids, destination) => setProfiles(await desktop.moveProfileEntries(folders, ids, destination)),
+  deleteFolder: async (path, ids) => setProfiles(await desktop.deleteProfileFolder(path, ids)),
   addDevice: (group) => showDialog("device", null, group),
   connect: connectProfiles,
+  editProfiles: (targets) => {
+    if (targets.length === 1) showDialog("device", targets[0]);
+    else deviceManager.editProfiles(targets);
+  },
+  removeProfile: confirmRemoveProfile,
+  exportProfiles: (targets) => saveText("profiles", buildDeviceBackup(targets, true)),
   renderDevice,
   error: () => libraryError,
 });
-bindDeviceManager({
+const deviceManager = bindDeviceManager({
   tree: savedSessions.tree,
   set: (devices) => {
     setProfiles(devices);
     renderDevices();
   },
   connect: connectProfiles,
+  exportDevices: (devices, redact) => desktop.saveText("profiles", buildDeviceBackup(devices, redact)),
 });
-bindCommandLibrary((name, body) => {
-  if (active?.state === "open") reviewInput(active, body, false, name);
-}, () => active?.state === "open");
+function scopeSessions(scope: SendScope): Session[] {
+  const open = sessions.filter((session) => session.state === "open");
+  if (scope === "active") return active?.state === "open" ? [active] : [];
+  if (scope === "visible") return open.filter((session) => !session.pane.hidden);
+  return open;
+}
+
+function sendToScope(scope: SendScope, text: string): number {
+  const targets = scopeSessions(scope);
+  const bytes = new TextEncoder().encode(text);
+  for (const session of targets) queueInput(session, bytes);
+  return targets.length;
+}
+
+const commandWindow = bindCommandWindow({
+  send: sendToScope,
+  count: (scope) => scopeSessions(scope).length,
+});
+const commandLibrary = bindCommandLibrary(() => {
+  if (active) return commandTarget(active);
+  return sessions.some((session) => session.state === "open")
+    ? { ready: () => true, review: (_name: string, body: string) => commandWindow.insert(body) }
+    : null;
+});
+bindContextMenuControls();
+bindButtonBar({ send: sendToScope });
+bindKeywordEditor();
+bindKnownHosts();
+element("print-transcript").addEventListener("click", () => {
+  if (!active) return;
+  void desktop.printTranscript(getTranscript(active.terminal))
+    .then((opened) => { if (opened) message("Opened a printable transcript."); })
+    .catch((error: unknown) => message(errorMessage(error)));
+});
 let fitFrame = 0;
 new ResizeObserver(() => {
   cancelAnimationFrame(fitFrame);

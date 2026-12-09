@@ -43,6 +43,8 @@ jobs:
     with:
       ref: ${{ github.sha }}
       release_tag: ${{ needs.calculate_version.outputs.new_tag }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
   release:
     needs:
@@ -60,8 +62,27 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: installer-*
-          path: installers
+          path: downloads
           merge-multiple: true
+
+      # upload-artifact keeps bundle-relative folders for packages that produce
+      # files in more than one directory (macOS dmg + app), and the release
+      # action only accepts files, so copy every asset into one flat folder.
+      - name: Collect release assets
+        run: |
+          # GitHub rewrites release asset names (spaces become dots), so stage
+          # the files under their final names to keep latest.json in step with
+          # the uploaded assets.
+          mkdir -p installers
+          while IFS= read -r file; do
+            safe="$(basename "$file" | sed 's/[^A-Za-z0-9._-]\+/./g')"
+            cp -v "$file" "installers/$safe"
+          done < <(find downloads -type f)
+
+      - name: Compose update manifest
+        env:
+          RELEASE_TAG: ${{ needs.calculate_version.outputs.new_tag }}
+        run: node .github/scripts/build-update-manifest.cjs "$RELEASE_TAG" installers latest.json
 
       - name: Create a GitHub release
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
@@ -70,12 +91,20 @@ jobs:
           commit: ${{ github.sha }}
           name: Release ${{ needs.calculate_version.outputs.new_tag }}
           bodyFile: body.md
-          artifacts: installers/*
+          artifacts: "installers/*,latest.json"
           artifactErrorsFailBuild: true
           immutableCreate: true
           generateReleaseNotes: true
           generateReleaseNotesPreviousTag: ${{ needs.calculate_version.outputs.previous_tag }}
           makeLatest: true
+
+      - name: Verify the published update manifest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.calculate_version.outputs.new_tag }}
+        run: |
+          gh release download "$RELEASE_TAG" --pattern latest.json --dir "$RUNNER_TEMP/published" --clobber
+          node .github/scripts/verify-update-manifest.cjs "$RUNNER_TEMP/published/latest.json" "$RELEASE_TAG"
 
   reset_release_notes:
     needs: release
