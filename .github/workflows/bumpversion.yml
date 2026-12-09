@@ -43,6 +43,8 @@ jobs:
     with:
       ref: ${{ github.sha }}
       release_tag: ${{ needs.calculate_version.outputs.new_tag }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
   release:
     needs:
@@ -63,6 +65,11 @@ jobs:
           path: installers
           merge-multiple: true
 
+      - name: Compose update manifest
+        env:
+          RELEASE_TAG: ${{ needs.calculate_version.outputs.new_tag }}
+        run: node .github/scripts/build-update-manifest.cjs "$RELEASE_TAG" installers latest.json
+
       - name: Create a GitHub release
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
@@ -70,7 +77,7 @@ jobs:
           commit: ${{ github.sha }}
           name: Release ${{ needs.calculate_version.outputs.new_tag }}
           bodyFile: body.md
-          artifacts: installers/*
+          artifacts: "installers/*,latest.json"
           artifactErrorsFailBuild: true
           immutableCreate: true
           generateReleaseNotes: true

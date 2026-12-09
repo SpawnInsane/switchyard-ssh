@@ -12,6 +12,10 @@ on:
         description: GitHub release tag used to set the installer version
         required: true
         type: string
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY:
+        description: Minisign private key used to sign updater packages
+        required: false
 
 permissions:
   contents: read
@@ -29,19 +33,26 @@ jobs:
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
             bundle: nsis
-            file: "*-setup.exe"
+            artifacts: |
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+              src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe.sig
           - package: macos-universal
             runner: macos-15
             target: universal-apple-darwin
             rust_targets: aarch64-apple-darwin x86_64-apple-darwin
-            bundle: dmg
-            file: "*.dmg"
+            bundle: dmg,app
+            artifacts: |
+              src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+              src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz
+              src-tauri/target/universal-apple-darwin/release/bundle/macos/*.app.tar.gz.sig
           - package: linux-x64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             rust_targets: x86_64-unknown-linux-gnu
             bundle: appimage
-            file: "*.AppImage"
+            artifacts: |
+              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage.sig
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/src-tauri/target
     steps:
@@ -74,15 +85,17 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.release_tag }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: |
           config_args=()
           if [[ -n "$RELEASE_TAG" ]]; then
-            # Native installer metadata uses the numeric version for both RCs and stable releases.
+            # Installer metadata and the updater both use the full release version,
+            # including any -rc.N suffix, so update comparisons match the release tags.
             node -e '
               const [, output, tag] = process.argv;
-              const match = /^v(\d+\.\d+\.\d+)(?:-rc\.\d+)?$/.exec(tag);
-              if (!match) throw new Error("Invalid release tag: " + tag);
-              require("node:fs").writeFileSync(output, JSON.stringify({ version: match[1] }));
+              const version = tag.replace(/^v/, "");
+              if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version)) throw new Error("Invalid release tag: " + tag);
+              require("node:fs").writeFileSync(output, JSON.stringify({ version, bundle: { createUpdaterArtifacts: true } }));
             ' "$RUNNER_TEMP/tauri-release.json" "$RELEASE_TAG"
             config_args=(--config "$RUNNER_TEMP/tauri-release.json")
           fi
@@ -92,7 +105,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: installer-${{ matrix.package }}
-          path: src-tauri/target/${{ matrix.target }}/release/bundle/${{ matrix.bundle }}/${{ matrix.file }}
+          path: ${{ matrix.artifacts }}
           if-no-files-found: error
           compression-level: 0
           overwrite: true
