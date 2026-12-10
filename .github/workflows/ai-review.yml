@@ -1,9 +1,13 @@
 name: AI review
 
+# Runs from the base branch (pre-release), not the pull request's merge commit, so
+# the workflow and the script it runs are the protected branch's version and cannot
+# be altered by the promotion it reviews. The pull request's title, body, and diff
+# are treated as data; no code from the head branch is checked out or executed.
 on:
-  pull_request:
+  pull_request_target:
     branches:
-      - main
+      - pre-release
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -17,11 +21,15 @@ concurrency:
 jobs:
   review:
     name: AI review
-    # Review the release promotion only: pre-release -> main. Fork pull requests
-    # never receive repository secrets, and drafts are not reviewed yet.
+    # Reviews the release promotion (develop -> pre-release), so findings land
+    # while the release candidate is being prepared instead of after the
+    # stable release pull request is open. Fork pull requests never receive
+    # repository secrets, and drafts are not reviewed yet. Every new commit on
+    # the pull request triggers a fresh review; a commit that was already
+    # reviewed is skipped.
     if: >-
-      github.base_ref == 'main' &&
-      github.head_ref == 'pre-release' &&
+      github.base_ref == 'pre-release' &&
+      github.head_ref == 'develop' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false
     runs-on: ubuntu-latest
@@ -29,7 +37,12 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Check out the protected base branch, never the pull request head.
+          ref: ${{ github.event.pull_request.base.ref }}
           persist-credentials: false
+
+      - name: Test the review helper
+        run: node .github/scripts/ai-review.test.cjs
 
       - name: Collect the pull request diff
         env:
@@ -40,10 +53,13 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL: ${{ vars.OPENROUTER_MODEL || 'openrouter/auto' }}
+          AI_REVIEW_ENFORCE: ${{ vars.AI_REVIEW_ENFORCE || '1' }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_DIFF_FILE: ${{ runner.temp }}/pull-request.diff
         run: node .github/scripts/ai-review.cjs

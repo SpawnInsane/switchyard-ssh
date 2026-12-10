@@ -1,0 +1,37 @@
+name: Sign release commits
+description: Import the release signing key so the version and release-note commits are verified.
+
+# GitHub does not sign commits created through the REST API, and commits that
+# `required_signatures` cannot verify block every promotion pull request. This
+# action imports the repository's dedicated automation key and configures git
+# to sign with it, keeping the bot as the author while the account identity
+# (the key's owner) records the commit.
+inputs:
+  key:
+    description: Armored OpenPGP private key, from the RELEASE_GPG_KEY secret.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Import the release signing key
+      shell: bash
+      env:
+        RELEASE_GPG_KEY: ${{ inputs.key }}
+      run: |
+        set -euo pipefail
+        if [ -z "${RELEASE_GPG_KEY:-}" ]; then
+          echo "::error::Configure the RELEASE_GPG_KEY repository secret with the armored release signing key."
+          exit 1
+        fi
+        gpg --batch --import <<<"$RELEASE_GPG_KEY" 2>&1 | sed 's/^/gpg: /'
+        KEY_ID="$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/ {print $5; exit}')"
+        if [ -z "$KEY_ID" ]; then
+          echo "::error::The release signing key did not import."
+          exit 1
+        fi
+        git config user.name "SpawnInsane"
+        git config user.email "36284692+SpawnInsane@users.noreply.github.com"
+        git config user.signingkey "$KEY_ID"
+        git config commit.gpgsign true
+        echo "Signing commits with key $KEY_ID as 36284692+SpawnInsane@users.noreply.github.com."

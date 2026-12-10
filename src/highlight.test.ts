@@ -16,8 +16,15 @@ describe("highlightText", () => {
 
   it("wraps matches and restores the default pen", () => {
     expect(highlightText("an ERROR happened", [errorRule])).toBe(
-      "an \u001b[1;38;2;255;0;0mERROR\u001b[22;39m happened",
+      "an \u001b[1;38;2;255;0;0mERROR\u001b[22;24;25;27;39m happened",
     );
+  });
+
+  it("combines reverse video, underline, and blink with the colour", () => {
+    const output = highlightText("ERROR", [{
+      ...errorRule, bold: false, reverse: true, underline: true, blink: true,
+    }]);
+    expect(output).toBe("\u001b[4;5;7;38;2;255;0;0mERROR\u001b[22;24;25;27;39m");
   });
 
   it("matches case-insensitively unless the rule asks otherwise", () => {
@@ -37,6 +44,23 @@ describe("highlightText", () => {
 
   it("falls back to a readable colour for malformed colours", () => {
     expect(highlightText("x", [{ ...errorRule, pattern: "x", color: "not-a-colour" }])).toContain("\u001b[1;33m");
+  });
+
+  it("matches regular expressions when a rule asks for them", () => {
+    const rule: KeywordRule = { pattern: "ERR\\d+", color: "#00ff00", bold: false, caseSensitive: false, regex: true };
+    const output = highlightText("got ERR42 and err7", [rule]);
+    expect(output).toContain("38;2;0;255;0mERR42");
+    expect(output).toContain("38;2;0;255;0merr7");
+  });
+
+  it("does not loop on a zero-length regular expression match", () => {
+    const rule: KeywordRule = { pattern: "^", color: "#00ff00", bold: false, caseSensitive: true, regex: true };
+    expect(highlightText("plain", [rule])).toBe("plain");
+  });
+
+  it("skips regular expressions the browser cannot compile", () => {
+    const rule: KeywordRule = { pattern: "(", color: "#00ff00", bold: false, caseSensitive: true, regex: true };
+    expect(highlightText("plain", [rule])).toBe("plain");
   });
 });
 

@@ -6,6 +6,7 @@ mod exports;
 mod known_hosts;
 mod logging;
 mod profiles;
+mod settings_export;
 mod ssh;
 mod telnet;
 mod updates;
@@ -42,7 +43,7 @@ fn main() {
             profiles::list_profiles,
             profiles::rename_profile_folder,
             profiles::move_profile_entries,
-            profiles::delete_profile_folder,
+            profiles::delete_profile_folders,
             profiles::save_profile,
             profiles::update_profiles,
             profiles::delete_profile,
@@ -50,6 +51,7 @@ fn main() {
             vault::list_credentials,
             vault::save_credential,
             vault::delete_credential,
+            settings_export::import_settings_logins,
             exports::save_text,
             exports::open_printable,
             known_hosts::list_known_hosts,
@@ -65,6 +67,7 @@ fn main() {
             ssh::set_session_logging,
             updates::check_for_update,
             updates::open_release_page,
+            updates::open_issue_page,
             updates::install_update,
             updates::restart_app,
         ])

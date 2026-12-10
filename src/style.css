@@ -27,14 +27,57 @@ svg { display: block; flex: none; }
   min-height: 100vh;
   height: 100vh;
   display: grid;
-  grid-template-columns: clamp(208px, 24vw, 280px) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width, clamp(208px, 24vw, 280px)) minmax(0, 1fr);
 }
+.app-shell.sidebar-collapsed { grid-template-columns: 34px minmax(0, 1fr); }
+.app-shell.sidebar-collapsed .sidebar { display: none; }
 .sidebar, .workspace { min-height: 0; }
 .sidebar {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: var(--panel);
   border-right: 1px solid var(--line);
+}
+.sidebar-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 7px;
+  z-index: 6;
+  cursor: col-resize;
+  touch-action: none;
+  background: transparent;
+}
+.sidebar-resizer:hover,
+.sidebar-resizer:focus-visible,
+.app-shell.sidebar-resizing .sidebar-resizer {
+  background: var(--accent);
+  opacity: .5;
+  outline: none;
+}
+.app-shell.sidebar-resizing { cursor: col-resize; user-select: none; }
+.sidebar-expand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 14px 0;
+  border: 0;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  cursor: pointer;
+}
+.sidebar-expand:hover { color: #eff6fe; background: #243245; }
+.sidebar-expand svg { width: 18px; height: 18px; }
+.sidebar-expand-label {
+  writing-mode: vertical-rl;
+  font-size: 11px;
+  letter-spacing: .12em;
+  text-transform: uppercase;
 }
 .brand {
   display: flex;
@@ -57,11 +100,15 @@ svg { display: block; flex: none; }
 
 .library-toolbar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 6px 10px;
   padding: 20px 17px 10px 21px;
 }
-.library-toolbar h2 { font-size: 14px; font-weight: 650; }
+.library-toolbar h2 { font-size: 14px; font-weight: 650; min-width: 0; }
+/* Keep the buttons at the trailing edge even when they wrap below the title. */
+.library-toolbar .inline-controls { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .icon-button {
   display: grid;
   place-items: center;
@@ -100,21 +147,12 @@ svg { display: block; flex: none; }
 .search svg { width: 15px; height: 15px; }
 .device-view-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   margin: 5px 16px 0;
 }
-.device-view-controls select {
-  flex: 1;
-  min-width: 0;
-  padding: 4px 7px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--muted);
-  background: #0d1520;
-  font: inherit;
-  font-size: 12px;
-}
+.device-view-spacer { flex: 1; }
 .device-view-controls .icon-button { height: 28px; }
 input::placeholder { color: #849ab2; opacity: 1; }
 .devices {
@@ -189,6 +227,22 @@ input::placeholder { color: #849ab2; opacity: 1; }
   line-height: 1.25;
 }
 .version-badge:hover { color: #e4edf7; background: #1f2b3a; }
+.footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.footer-link svg { width: 13px; height: 13px; flex: none; }
+.footer-link:hover { color: #e4edf7; background: #1f2b3a; }
 .version-note { font-size: 10px; color: var(--accent); }
 .update-current { margin: 0; color: var(--muted); font-size: 12px; }
 #update-download { width: 100%; height: 8px; accent-color: var(--accent); }
@@ -206,9 +260,18 @@ input::placeholder { color: #849ab2; opacity: 1; }
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.device-reorder { display: flex; flex: none; flex-direction: column; }
-.device-reorder .device-edit { width: 23px; height: 19px; }
-.device-reorder button:disabled { opacity: .3; }
+.sidebar.compact-devices .devices { padding: 6px 8px; }
+.sidebar.compact-devices .device { padding-right: 0; }
+.sidebar.compact-devices .device-connect { padding: 2px 6px; gap: 0; }
+.sidebar.compact-devices .device-icon,
+.sidebar.compact-devices .device-address,
+.sidebar.compact-devices .device-edit,
+.sidebar.compact-devices .device-folder-header .icon-button { display: none; }
+.sidebar.compact-devices .device-name { font-weight: 500; font-size: 12px; }
+.sidebar.compact-devices .device-group { margin-bottom: 4px; }
+.sidebar.compact-devices .device-folder-header { gap: 0; }
+.sidebar.compact-devices .folder-toggle { padding: 3px 4px; font-size: 11px; }
+.sidebar.compact-devices .folder-content > .device-group { margin-left: 6px; }
 .folder-toggle.folder-cut { opacity: .55; }
 #device-folder-actions-title { overflow-wrap: anywhere; min-width: 0; }
 .sidebar-footer { padding: 13px 16px 17px; border-top: 1px solid var(--line); }

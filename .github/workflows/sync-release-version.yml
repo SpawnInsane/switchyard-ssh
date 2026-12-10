@@ -33,6 +33,11 @@ jobs:
           HEAD_BRANCH: ${{ github.head_ref }}
         run: git checkout -B "$HEAD_BRANCH" "origin/$HEAD_BRANCH"
 
+      - name: Configure signed commits
+        uses: ./.github/actions/sign-commits
+        with:
+          key: ${{ secrets.RELEASE_GPG_KEY }}
+
       - name: Update version metadata
         env:
           NEXT_TAG: ${{ steps.calculated_version.outputs.new_tag }}
@@ -53,12 +58,9 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add src/version.json
-          git commit -m "chore: prepare $NEXT_TAG release"
+          git commit -S --author="github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>" -m "chore: prepare $NEXT_TAG release"
           echo "changed=true" >> "$GITHUB_OUTPUT"
-
       - name: Push updated version
         if: steps.version_commit.outputs.changed == 'true'
         env:

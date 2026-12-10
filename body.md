@@ -1,23 +1,25 @@
 # Release notes
 
-- Let saved SSH and SFTP logins verify a new device's host key and connect on the first attempt.
-- Reuse connection defaults, save profiles from Quick connect, and find devices by description.
-- Bulk-edit descriptions and export selected devices with optional redaction of usernames, key paths, and jump hosts.
-- Clone or reorder sessions, reconnect selected sessions, and rename, copy, replace, or reopen a workspace snapshot at startup.
-- Right-click in Session Manager to create, rename, move, or delete nested folders. Move folders with a destination picker or Cut and Paste.
-- Select saved sessions and folders with Shift-click or Alt-click. Drag selections between folders or reorder siblings in Manual order.
-- Right-click saved sessions, folders, tabs, terminal output, and saved commands for actions and editing. Review commands and clipboard input for the selected terminal before sending.
-- Show the installed version in the status bar and check GitHub for newer releases at startup, from the version badge, or from **Tools → Check for updates**. Opt in to pre-release and release-candidate versions, install an update in place after confirming it, or open the release page instead. Update packages are signature-verified before they run.
-- Import SecureCRT settings exports with **Tools → Import devices**. Folders, SSH, SFTP, Telnet, and raw TCP sessions, descriptions, identity files, and session jump hosts carry over; RDP, serial, local shell, and template sessions are skipped, and passwords are never imported.
-- Fix dragging saved sessions and folders between folders in the desktop app on Windows, where the webview's native file-drop handler blocked in-app drag and drop.
-- Add Telnet and raw TCP sessions alongside SSH, SFTP, local shell, and serial, with Telnet terminal-type and window-size negotiation.
-- Add per-device logon automation: an initial command, an optional carriage return, and expect/send steps with per-step timeouts.
-- Add per-device logging settings: raw or screen-text logs, file-name templates, timestamping, midnight rollover, unique names, and start-on-connect.
-- Extend terminal emulation choices to xterm 256-colour, xterm, VT100/102/220/320, ANSI, SCO ANSI, Linux console, and dumb terminals.
-- Add a command window with active, visible, and all-session scopes plus history, and a user-defined button bar.
-- Add keyword highlighting sets with per-rule colour, bold, and case sensitivity.
-- Add a known-hosts viewer that shows key types and SHA-256 fingerprints and can prune entries with an audit comment.
-- Add printable transcripts and `--list-sessions`, `--export`, and `--import` command-line switches with name/folder filters.
-- Allow jump-host chains and multiple TCP forwards per device.
-- Add frontend unit tests with Vitest and extend the README and security policy for the new features.
-- Add issue templates for bug reports and feature requests.
+- Report a bug or request a feature straight from the status bar: **Report a bug** and **Request a feature** open the repository's GitHub issue form with the matching template already selected, a title prefix, and — for bug reports — the installed version and your operating system filled in where they can be detected.
+- Import keyword lists from `.ini` files into **Keyword highlighting**, with their colours, bold, reverse video, underline, blink, match-case, and regular-expression patterns preserved. Re-importing the same list updates it in place.
+- Keep the Device Manager in the order you set: the sort selector is gone, and sessions and folders stay where you drop them. Use drag and drop, or **Move up** and **Move down** in the right-click menu, to arrange them.
+- Resize the Device Manager by dragging its right edge, double-click the edge or press **Enter** on it to restore the default width, and minimize the whole panel to a narrow rail from the toolbar.
+- Switch the Device Manager to a compact list that shows only session names, so more sessions fit on screen at once. The width, compact list, and minimized panel are remembered between launches.
+- Expand or collapse every folder and subfolder from the Device Manager toolbar, or toggle one folder at a time from its right-click menu.
+- Dependency updates now go through the develop, preview, and stable release flow, so security patches are tested in a release candidate before they reach a stable release.
+- A release candidate is no longer generated when a `pre-release` build lands while a `pre-release` → `main` pull request is open, so the pending release keeps the version it is being promoted with.
+- A release candidate now moves to a new version when the commits merged after it need one: a feature raises the minor version (for example `v0.4.0-rc.1` after `v0.3.0-rc.2`), a fix raises the patch version (`v0.3.1-rc.1`), and the stable release keeps that version. Merges with no feature or fix only raise the candidate number.
+- The automated version and release-note commits are now signed with a dedicated release key, so promotions no longer need a signature bypass.
+- Importing a settings export now brings your saved logins with it: each saved credential becomes a vault login, and every session is tied to the login it used.
+- If the export is protected by a configuration passphrase, the import asks for it once and shows which logins it unlocks; skip it to import the sessions without those passwords.
+- Re-importing the same export updates the logins in place instead of duplicating them.
+- Delete several folders at once: select them in the Session Manager with Ctrl- or Shift-click, then choose **Delete folders…** from the right-click menu. The confirmation lists how many folders and saved sessions will go.
+- The repository now publishes a code of conduct, contribution guidelines, and a pull request template, so every contribution follows the same review, branch, and release-note requirements.
+- Fix a build break the dependency update introduced: the saved login import now uses the updated AES (CBC) library, so the app compiles and imports settings exports as before.
+- Saved logins imported from a settings export are filed by where the export kept them: entries from the export's own credentials list (the named logins your sessions share) become vault logins every device can pick, while a password only one session saved stays with that session and never appears in the vault. A session-bound login is removed once no saved device uses it, and re-importing the same export moves entries to the right place.
+- Drag the Device Manager to its narrowest width without it spilling over the workspace: the list, folder, and add buttons now wrap under the title instead of crossing the divider.
+- The AI review now covers the `develop` → `pre-release` promotion instead of the `pre-release` → `main` release pull request, so findings arrive before a release candidate is published instead of while the stable release is already waiting to merge.
+- Connect to older switches, routers, and appliances that present only an RSA host key signed with SHA-1 (`ssh-rsa`): Switchyard now tries the modern host-key algorithms first, and only when the device offers nothing newer does it retry once offering `ssh-rsa`. The host key fingerprint is still verified before any password is sent, and a device that negotiates a modern key never sees the legacy algorithm. Devices that present only DSA (`ssh-dss`) keys still cannot be reached, because current OpenSSH no longer supports DSA.
+- Fix a blank terminal and a session that never printed anything: the terminal now answers the PTY's startup cursor query even while the session is still opening, so SSH and SFTP connections open normally again instead of stalling with no output.
+- A connection with no username no longer silently tries this computer's account name: Switchyard asks for the SSH username before connecting and cancels the connection if the prompt is dismissed. Tick **Remember for this device** to save the username so it is not asked again.
+- The automated AI review now runs from a protected workflow definition and treats the promotion's title, body, and diff strictly as data, so a promotion cannot weaken the review that gates it.

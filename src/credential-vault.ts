@@ -1,6 +1,30 @@
 import { deleteCredential, isDesktop, listCredentials, saveCredential } from "./desktop";
 import type { Credential } from "./desktop";
 
+/** Logins the shared vault lists: a session login never appears there. */
+export function vaultLogins(credentials: Credential[]): Credential[] {
+  return credentials.filter(({ scope }) => scope !== "session");
+}
+
+/** Options for a device's login picker: every shared login plus the one that
+ * device already uses, even when it belongs to its session. */
+export function pickerLogins(
+  credentials: Credential[],
+  selected: string | null,
+): { credential: Credential; label: string }[] {
+  return credentials
+    .filter(({ id, scope }) => scope !== "session" || id === selected)
+    .map((credential) => {
+      const label = credential.username
+        ? `${credential.name} · ${credential.username}`
+        : credential.name;
+      return {
+        credential,
+        label: credential.scope === "session" ? `${label} (this session)` : label,
+      };
+    });
+}
+
 export function bindCredentialVault() {
   const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
   const vault = get<HTMLDialogElement>("vault-dialog");
@@ -26,10 +50,11 @@ export function bindCredentialVault() {
 
   function fillPicker(selected: string | null) {
     picker.replaceChildren(new Option("Use OpenSSH authentication", ""));
-    for (const credential of credentials) {
-      picker.add(new Option(credential.username ? `${credential.name} · ${credential.username}` : credential.name, credential.id));
+    const options = pickerLogins(credentials, selected);
+    for (const { credential, label } of options) {
+      picker.add(new Option(label, credential.id));
     }
-    if (selected && !credentials.some(({ id }) => id === selected)) {
+    if (selected && !options.some(({ credential }) => credential.id === selected)) {
       picker.add(new Option("Saved login unavailable", selected));
     }
     picker.value = selected ?? "";
@@ -43,10 +68,11 @@ export function bindCredentialVault() {
   function render() {
     entries.replaceChildren();
     const query = search.value.trim().toLocaleLowerCase();
-    const list = credentials.filter(({ name, username }) =>
+    const list = vaultLogins(credentials).filter(({ name, username }) =>
       [name, username].some((field) => field.toLocaleLowerCase().includes(query)),
     );
-    for (const { id, name, username } of list) {
+    for (const item of list) {
+      const { id, name, username } = item;
       const row = document.createElement("section");
       row.className = "saved-command";
       const title = document.createElement("strong");
@@ -60,7 +86,7 @@ export function bindCredentialVault() {
       edit.className = "button small secondary";
       edit.textContent = "Edit";
       edit.setAttribute("aria-label", `Edit ${name}`);
-      edit.addEventListener("click", () => showEditor({ id, name, username }));
+      edit.addEventListener("click", () => showEditor(item));
       const discard = document.createElement("button");
       discard.type = "button";
       discard.className = "button small secondary";

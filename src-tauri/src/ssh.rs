@@ -1,11 +1,11 @@
 use crate::{
-    askpass::Askpass,
+    askpass::{Askpass, HostKeyConfirmation},
     logging::{LogSettings, LogWriter},
     telnet::TelnetCodec,
     vault::Vault,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use portable_pty::{Child, ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 use serial2::{CharSize, FlowControl, Parity, SerialPort, Settings, StopBits};
 use std::{
@@ -14,11 +14,11 @@ use std::{
     net::{Ipv6Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs},
     path::Path,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, mpsc,
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{Manager, ipc::Channel};
 use uuid::Uuid;
@@ -264,10 +264,15 @@ impl Endpoint {
     }
 
     fn command(&self, kind: SessionKind) -> CommandBuilder {
-        self.command_with_vault(kind, false)
+        self.command_with_vault(kind, false, false)
     }
 
-    fn command_with_vault(&self, kind: SessionKind, using_vault: bool) -> CommandBuilder {
+    fn command_with_vault(
+        &self,
+        kind: SessionKind,
+        using_vault: bool,
+        legacy_host_keys: bool,
+    ) -> CommandBuilder {
         let (program, port_flag) = match kind {
             SessionKind::Ssh => (executable("ssh"), "-p"),
             SessionKind::Sftp => (executable("sftp"), "-P"),
@@ -309,6 +314,9 @@ impl Endpoint {
         } else {
             command.args(["-o", "StrictHostKeyChecking=ask"]);
         }
+        if legacy_host_keys {
+            command.args(["-o", "HostKeyAlgorithms=+ssh-rsa"]);
+        }
         command.args(["-o", "ConnectTimeout=15"]);
         self.options.apply(&mut command, kind);
         if let Some(port) = self.port {
@@ -344,6 +352,12 @@ pub(crate) fn valid_username(username: &str) -> bool {
         && username
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte))
+}
+
+/// OpenSSH silently falls back to the local account name when no user is given,
+/// so an SSH/SFTP connection with a blank username must ask instead of connecting.
+fn needs_ssh_username(kind: SessionKind, username: &str) -> bool {
+    matches!(kind, SessionKind::Ssh | SessionKind::Sftp) && username.trim().is_empty()
 }
 
 fn normalize_host(host: &str) -> String {
@@ -631,10 +645,16 @@ pub async fn start_session(
 ) -> Result<Uuid, String> {
     let size = terminal_size(cols, rows)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let (command, askpass, host) = match kind {
-            SessionKind::Local => (local_shell(), None, "local shell".to_owned()),
+        match kind {
+            SessionKind::Local => start_process(
+                &app.state::<Sessions>(),
+                |_legacy| Ok((local_shell(), None::<Askpass>)),
+                "local shell".to_owned(),
+                size,
+                output,
+            ),
             SessionKind::Telnet | SessionKind::Raw => {
-                return Err("Telnet and Raw sessions use the TCP transport.".into());
+                Err("Telnet and Raw sessions use the TCP transport.".into())
             }
             _ => {
                 let mut endpoint = if use_vault {
@@ -663,61 +683,101 @@ pub async fn start_session(
                             "Enter an SSH username in the device or the saved login.".into()
                         );
                     }
-                    let mut command = endpoint.command_with_vault(kind, true);
                     let dialog_app = app.clone();
                     let dialog_host = endpoint.host.clone();
-                    let broker = crate::askpass::attach(
-                        &mut command,
-                        &endpoint.username,
-                        &endpoint.host,
-                        password,
-                        move |prompt, timeout| {
-                            use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+                    let confirm: HostKeyConfirmation =
+                        Arc::new(move |prompt, timeout| {
+                            use tauri_plugin_dialog::{
+                                DialogExt, MessageDialogButtons, MessageDialogKind,
+                            };
 
                             let (respond, response) = std::sync::mpsc::channel();
-                            dialog_app.dialog()
+                            dialog_app
+                                .dialog()
                                 .message(format!("Verify the fingerprint against a trusted source before accepting.\n\n{}", prompt.trim_end()))
                                 .title(format!("Verify SSH host key for {dialog_host}"))
                                 .kind(MessageDialogKind::Warning)
-                                .buttons(MessageDialogButtons::OkCancelCustom("Trust host key".into(), "Cancel".into()))
-                                .show(move |accepted| { let _ = respond.send(accepted); });
+                                .buttons(MessageDialogButtons::OkCancelCustom(
+                                    "Trust host key".into(),
+                                    "Cancel".into(),
+                                ))
+                                .show(move |accepted| {
+                                    let _ = respond.send(accepted);
+                                });
                             response.recv_timeout(timeout).unwrap_or(false)
-                        },
-                    )?;
-                    (command, Some(broker), host)
+                        });
+                    let build = move |legacy: bool| {
+                        let mut command = endpoint.command_with_vault(kind, true, legacy);
+                        let broker = crate::askpass::attach(
+                            &mut command,
+                            &endpoint.username,
+                            &endpoint.host,
+                            password.clone(),
+                            Arc::clone(&confirm),
+                        )?;
+                        Ok((command, Some(broker)))
+                    };
+                    start_process(&app.state::<Sessions>(), build, host, size, output)
                 } else {
-                    (endpoint.command(kind), None, host)
+                    if needs_ssh_username(kind, &endpoint.username) {
+                        return Err("Enter an SSH username.".into());
+                    }
+                    let build = move |legacy: bool| {
+                        Ok((
+                            endpoint.command_with_vault(kind, false, legacy),
+                            None::<Askpass>,
+                        ))
+                    };
+                    start_process(&app.state::<Sessions>(), build, host, size, output)
                 }
             }
-        };
-        start_process(
-            &app.state::<Sessions>(),
-            command,
-            askpass,
-            host,
-            size,
-            output,
-        )
+        }
     })
     .await
     .map_err(|_| "Could not start the terminal session.")?
 }
 
-#[allow(clippy::too_many_arguments)]
-fn start_process(
-    state: &Sessions,
-    command: CommandBuilder,
-    askpass: Option<Askpass>,
-    host: String,
-    size: PtySize,
-    output: Channel<SessionEvent>,
-) -> Result<Uuid, String> {
-    let program = command.get_argv()[0].to_string_lossy().into_owned();
-    let mut sessions = state.0.lock().map_err(|err| err.to_string())?;
-    if sessions.len() >= 16 {
-        return Err("Close an open session before starting another.".into());
-    }
+/// One chunk of output from a PTY reader thread.
+enum Chunk {
+    Data(Vec<u8>),
+    End,
+}
 
+/// A spawned OpenSSH process and the plumbing that streams its output.
+struct Spawned {
+    master: Box<dyn MasterPty + Send>,
+    writer: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    output: mpsc::Receiver<Chunk>,
+    askpass: Option<Askpass>,
+}
+
+/// Outcome of watching the first bytes of a connection attempt.
+enum Trial {
+    /// The server offered only legacy host keys; retry once offering ssh-rsa.
+    Legacy,
+    /// Not the legacy-only failure; keep this attempt and stream its output.
+    Proceed(Vec<u8>),
+}
+
+/// The message OpenSSH prints when it rejects every host key the server offers
+/// because they are all legacy (ssh-rsa/SHA-1 or ssh-dss, which current OpenSSH
+/// builds can no longer use even when told to).
+const LEGACY_HOST_KEY_MARKER: &str = "no matching host key type found";
+const LEGACY_PROBE_LIMIT: usize = 16 * 1024;
+const LEGACY_PROBE_DEADLINE: Duration = Duration::from_secs(2);
+const LEGACY_PROBE_IDLE: Duration = Duration::from_millis(400);
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+fn spawn_pty(
+    command: CommandBuilder,
+    size: PtySize,
+    askpass: Option<Askpass>,
+) -> Result<Spawned, String> {
+    let program = command.get_argv()[0].to_string_lossy().into_owned();
     let pair = native_pty_system()
         .openpty(size)
         .map_err(|err| format!("Could not open a terminal: {err}"))?;
@@ -726,73 +786,193 @@ fn start_process(
         .try_clone_reader()
         .map_err(|err| err.to_string())?;
     let writer = pair.master.take_writer().map_err(|err| err.to_string())?;
-    let mut child = pair.slave.spawn_command(command).map_err(|err| {
+    let child = pair.slave.spawn_command(command).map_err(|err| {
         format!("Could not start {program}. Check that it is installed and available. ({err})")
     })?;
     drop(pair.slave);
 
-    let id = Uuid::new_v4();
-    let log = SessionLog::default();
-    sessions.insert(
-        id,
-        Session {
-            master: Some(pair.master),
-            writer: Arc::new(Mutex::new(writer)),
-            stop: SessionStop::Process(child.clone_killer()),
-            log: log.clone(),
-            host,
-            telnet: None,
-            _askpass: askpass,
-        },
-    );
-    drop(sessions);
-
-    let state = state.clone();
-    let reader_state = state.clone();
-    let event_sink = output.clone();
-    let worker = thread::Builder::new()
+    let (sender, output) = mpsc::channel();
+    thread::Builder::new()
         .name("ssh-output".into())
         .spawn(move || {
             let mut buffer = [0; 16 * 1024];
-            let mut receiver_open = true;
             loop {
                 match reader.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(len) if receiver_open => {
-                        if !send_output(&event_sink, &log, &buffer[..len]) {
-                            receiver_open = false;
-                            let _ = reader_state.close(id);
+                    Ok(0) => {
+                        let _ = sender.send(Chunk::End);
+                        break;
+                    }
+                    Ok(len) => {
+                        if sender.send(Chunk::Data(buffer[..len].to_vec())).is_err() {
+                            break;
                         }
                     }
-                    Ok(_) => {}
                     Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
+                    Err(_) => {
+                        let _ = sender.send(Chunk::End);
+                        break;
+                    }
                 }
             }
-        });
-    let worker = match worker {
-        Ok(worker) => worker,
+        })
+        .map_err(|err| format!("Could not start reading the terminal: {err}"))?;
+
+    Ok(Spawned {
+        master: pair.master,
+        writer,
+        child,
+        output,
+        askpass,
+    })
+}
+
+/// Read just enough of the connection to tell whether it died because the
+/// server only offers legacy host keys. Any other output — a banner, a prompt,
+/// a different error, or plain silence while authentication runs — keeps the
+/// modern-only attempt.
+fn classify_host_key_trial(output: &mpsc::Receiver<Chunk>) -> Trial {
+    let deadline = Instant::now() + LEGACY_PROBE_DEADLINE;
+    let mut prefix = Vec::new();
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Trial::Proceed(prefix);
+        }
+        let remaining = deadline - now;
+        let wait = if prefix.is_empty() {
+            remaining
+        } else {
+            LEGACY_PROBE_IDLE.min(remaining)
+        };
+        match output.recv_timeout(wait) {
+            Ok(Chunk::Data(bytes)) => {
+                prefix.extend_from_slice(&bytes);
+                if contains_bytes(&prefix, LEGACY_HOST_KEY_MARKER.as_bytes()) {
+                    return Trial::Legacy;
+                }
+                if prefix.len() > LEGACY_PROBE_LIMIT || prefix.contains(&b'\n') {
+                    return Trial::Proceed(prefix);
+                }
+            }
+            Ok(Chunk::End) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return decide_trial(&prefix);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => return Trial::Proceed(prefix),
+        }
+    }
+}
+
+fn decide_trial(prefix: &[u8]) -> Trial {
+    if contains_bytes(prefix, LEGACY_HOST_KEY_MARKER.as_bytes()) {
+        Trial::Legacy
+    } else {
+        Trial::Proceed(prefix.to_vec())
+    }
+}
+
+fn start_process(
+    state: &Sessions,
+    build: impl Fn(bool) -> Result<(CommandBuilder, Option<Askpass>), String>,
+    host: String,
+    size: PtySize,
+    output: Channel<SessionEvent>,
+) -> Result<Uuid, String> {
+    {
+        let sessions = state.0.lock().map_err(|err| err.to_string())?;
+        if sessions.len() >= 16 {
+            return Err("Close an open session before starting another.".into());
+        }
+    }
+
+    let (command, askpass) = build(false)?;
+    let mut spawned = spawn_pty(command, size, askpass)?;
+
+    // Try the modern host-key algorithms first. Only when the server offers
+    // nothing but legacy host keys do we drop to a single legacy retry, so a
+    // modern server never sees the weak ssh-rsa algorithm advertised.
+    let buffered = match classify_host_key_trial(&spawned.output) {
+        Trial::Proceed(prefix) => prefix,
+        Trial::Legacy => {
+            let _ = spawned.child.kill();
+            let _ = spawned.child.wait();
+            drop(spawned);
+            let (command, askpass) = build(true)?;
+            spawned = spawn_pty(command, size, askpass)?;
+            Vec::new()
+        }
+    };
+
+    {
+        let sessions = state.0.lock().map_err(|err| err.to_string())?;
+        if sessions.len() >= 16 {
+            let _ = spawned.child.kill();
+            return Err("Close an open session before starting another.".into());
+        }
+    }
+
+    let Spawned {
+        master,
+        writer,
+        child,
+        output: chunks,
+        askpass,
+    } = spawned;
+    let id = Uuid::new_v4();
+    let log = SessionLog::default();
+    let killer = child.clone_killer();
+    let writer = Arc::new(Mutex::new(writer));
+    {
+        let mut sessions = state.0.lock().map_err(|err| err.to_string())?;
+        sessions.insert(
+            id,
+            Session {
+                master: Some(master),
+                writer: writer.clone(),
+                stop: SessionStop::Process(killer),
+                log: log.clone(),
+                host,
+                telnet: None,
+                _askpass: askpass,
+            },
+        );
+    }
+
+    let pump_state = state.clone();
+    let pump_log = log.clone();
+    let sink = output.clone();
+    let pump = thread::Builder::new().name("ssh-output".into()).spawn(move || {
+        if !buffered.is_empty() && !send_output(&sink, &pump_log, &buffered) {
+            let _ = pump_state.close(id);
+            return;
+        }
+        while let Ok(Chunk::Data(bytes)) = chunks.recv() {
+            if !send_output(&sink, &pump_log, &bytes) {
+                let _ = pump_state.close(id);
+                break;
+            }
+        }
+    });
+    let pump = match pump {
+        Ok(pump) => pump,
         Err(err) => {
             let _ = state.close(id);
             state.remove(id);
-            let _ = child.wait();
             return Err(format!("Could not start reading the terminal: {err}"));
         }
     };
 
     let waiter_state = state.clone();
-    let waiter = thread::Builder::new()
-        .name("ssh-exit".into())
-        .spawn(move || {
-            let status = match child.wait() {
-                Ok(exit) => exit.to_string(),
-                Err(err) => format!("Could not read SSH exit status: {err}"),
-            };
-            // ConPTY can keep its output pipe open until the master closes.
-            waiter_state.remove(id);
-            let _ = worker.join();
-            let _ = output.send(SessionEvent::Exit { status });
-        });
+    let waiter = thread::Builder::new().name("ssh-exit".into()).spawn(move || {
+        let mut child = child;
+        let status = match child.wait() {
+            Ok(exit) => exit.to_string(),
+            Err(err) => format!("Could not read SSH exit status: {err}"),
+        };
+        // ConPTY can keep its output pipe open until the master closes.
+        waiter_state.remove(id);
+        let _ = pump.join();
+        let _ = output.send(SessionEvent::Exit { status });
+    });
     if let Err(err) = waiter {
         let _ = state.close(id);
         state.remove(id);
@@ -1525,5 +1705,55 @@ mod tests {
         assert!(panicked);
         assert_eq!(resolve_address("127.0.0.1", 23).unwrap().port(), 23);
         assert!(resolve_address("256.256.256.256", 23).is_err());
+    }
+
+    #[test]
+    fn recognizes_legacy_host_key_negotiation_failure() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Chunk::Data(
+            b"Unable to negotiate with 75.76.161.233 port 22: no matching host key type found. Their offer: ssh-rsa,ssh-dss\r\n".to_vec(),
+        ))
+        .unwrap();
+        tx.send(Chunk::End).unwrap();
+        assert!(matches!(classify_host_key_trial(&rx), Trial::Legacy));
+    }
+
+    #[test]
+    fn keeps_the_modern_attempt_on_any_other_first_output() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Chunk::Data(b"Welcome to the lab switch\r\n".to_vec()))
+            .unwrap();
+        match classify_host_key_trial(&rx) {
+            Trial::Proceed(prefix) => assert_eq!(prefix, b"Welcome to the lab switch\r\n"),
+            Trial::Legacy => panic!("a clean banner must not trigger a legacy retry"),
+        }
+    }
+
+    #[test]
+    fn legacy_algorithms_are_only_added_for_the_retry_command() {
+        let endpoint: Endpoint = serde_json::from_value::<Endpoint>(serde_json::json!({
+            "host": "router", "username": "operator", "port": null
+        }))
+        .unwrap()
+        .validated()
+        .unwrap();
+        let offers_legacy = |legacy: bool| {
+            endpoint
+                .command_with_vault(SessionKind::Ssh, false, legacy)
+                .get_argv()
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("HostKeyAlgorithms=+ssh-rsa"))
+        };
+        assert!(!offers_legacy(false), "the first attempt must stay modern-only");
+        assert!(offers_legacy(true), "the retry must offer the legacy algorithms");
+    }
+
+    #[test]
+    fn ssh_and_sftp_require_a_username_instead_of_the_os_default() {
+        assert!(needs_ssh_username(SessionKind::Ssh, ""));
+        assert!(needs_ssh_username(SessionKind::Sftp, "   "));
+        assert!(!needs_ssh_username(SessionKind::Ssh, "netops"));
+        assert!(!needs_ssh_username(SessionKind::Local, ""));
+        assert!(!needs_ssh_username(SessionKind::Telnet, ""));
     }
 }

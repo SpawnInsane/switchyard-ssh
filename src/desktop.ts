@@ -13,6 +13,11 @@ export function openReleasePage(url: string): Promise<void> {
   return invoke("open_release_page", { url });
 }
 
+export function openIssuePage(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open an issue form.");
+  return invoke("open_issue_page", { url });
+}
+
 export interface UpdateProgress {
   event: "started" | "downloading" | "installing";
   version?: string;
@@ -89,6 +94,8 @@ export interface Credential {
   id: string;
   name: string;
   username: string;
+  /** Logins carried by a settings import belong to their devices only. */
+  scope: "shared" | "session";
 }
 
 export function listCredentials(): Promise<Credential[]> {
@@ -103,6 +110,32 @@ export function saveCredential(id: string | null, fields: {
 
 export function deleteCredential(id: string): Promise<Credential[]> {
   return invoke("delete_credential", { id });
+}
+
+/** A login a settings export carried, still encrypted. */
+export interface ExportedLogin {
+  name: string;
+  username: string;
+  secret: string;
+  /** True when the export's shared Credentials store defines this login. */
+  shared: boolean;
+}
+
+export interface LoginImport {
+  /** One entry per submitted login: the vault id, or null when it was not stored. */
+  ids: (string | null)[];
+  imported: number;
+  /** Logins whose password needs the export's configuration passphrase. */
+  locked: number;
+  /** Logins whose username or password was unusable. */
+  skipped: number;
+}
+
+export function importSettingsLogins(passphrase: string, logins: ExportedLogin[]): Promise<LoginImport> {
+  if (isTauri()) return invoke("import_settings_logins", { passphrase, logins });
+  // The browser preview has no credential store, so it imports the devices and
+  // leaves every login out without asking for a passphrase it cannot use.
+  return Promise.resolve({ ids: logins.map(() => null), imported: 0, locked: 0, skipped: 0 });
 }
 
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
@@ -239,14 +272,14 @@ export async function moveProfileEntries(folders: string[], ids: string[], desti
   return next;
 }
 
-export async function deleteProfileFolder(path: string, expectedIds: string[]): Promise<Profile[]> {
-  if (isTauri()) return invoke("delete_profile_folder", { path, expectedIds });
-  const folder = normalizedFolder(path);
-  if (!folder) throw new Error("Choose a folder to delete.");
+export async function deleteProfileFolders(paths: string[], expectedIds: string[]): Promise<Profile[]> {
+  if (isTauri()) return invoke("delete_profile_folders", { paths, expectedIds });
+  const folders = [...new Set(paths.map(normalizedFolder).filter(Boolean))];
+  if (!folders.length) throw new Error("Choose a folder to delete.");
   const profiles = await listProfiles();
   const matching = profiles.filter(({ group }) => {
     const current = normalizedFolder(group);
-    return current === folder || current.startsWith(`${folder}/`);
+    return folders.some((folder) => current === folder || current.startsWith(`${folder}/`));
   });
   const ids = new Set(expectedIds);
   if (matching.length !== ids.size || matching.some(({ id }) => !ids.has(id))) {
