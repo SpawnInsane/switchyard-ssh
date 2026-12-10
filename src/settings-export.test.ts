@@ -67,7 +67,7 @@ describe("settings exports", () => {
   });
 
   it("never carries password material or the export passphrase into a profile", () => {
-    const { devices } = parseSettingsExport(exportFile("", credential("Radius", { Username: "netops", "Password V2": secret("ab") })));
+    const { devices } = parseSettingsExport(exportFile("", credential("Site login", { Username: "netops", "Password V2": secret("ab") })));
     for (const device of devices) {
       expect(JSON.stringify(device)).not.toMatch(/Passphrase|secret|Password|03:|02:/);
     }
@@ -162,24 +162,24 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
   it("imports saved credentials and ties each session to the one it names", () => {
     const { devices, logins, bindings } = parseSettingsExport(exportFile(`
       <key name="Prod">
-${session("web", { Hostname: "web.example.com", "Credential Title": "Radius" })}
-${session("api", { Hostname: "api.example.com", "Credential Title": "radius", Username: "deploy" })}
-      </key>`, credential("Adtran Alianza", { Username: "admin", "Credential Title": "Radius", "Password V2": secret("ef") })
-      + credential("Radius", { Username: "netops", "Password V2": secret("ab") })));
+${session("web", { Hostname: "web.example.com", "Credential Title": "Site login" })}
+${session("api", { Hostname: "api.example.com", "Credential Title": "site login", Username: "deploy" })}
+      </key>`, credential("Datacenter core", { Username: "admin", "Credential Title": "Site login", "Password V2": secret("ef") })
+      + credential("Site login", { Username: "netops", "Password V2": secret("ab") })));
 
     // The credential's own name — not the `Credential Title` field it carries — is what
     // sessions reference, matching how the client resolves the entry.
     expect(logins).toEqual([
-      { key: "credential:adtran alianza", name: "Adtran Alianza", username: "admin", secret: secret("ef") },
-      { key: "credential:radius", name: "Radius", username: "netops", secret: secret("ab") },
+      { key: "credential:datacenter core", name: "Datacenter core", username: "admin", secret: secret("ef"), shared: true },
+      { key: "credential:site login", name: "Site login", username: "netops", secret: secret("ab"), shared: true },
     ]);
 
     const web = devices.find((device) => device.name === "web");
     const api = devices.find((device) => device.name === "api");
     expect(web?.username).toBe("netops");
     expect(api?.username).toBe("netops");
-    expect(bindings[devices.indexOf(web!)]).toBe("credential:radius");
-    expect(bindings[devices.indexOf(api!)]).toBe("credential:radius");
+    expect(bindings[devices.indexOf(web!)]).toBe("credential:site login");
+    expect(bindings[devices.indexOf(api!)]).toBe("credential:site login");
     expect(bindings.filter((binding) => binding !== null)).toHaveLength(2);
   });
 
@@ -189,7 +189,7 @@ ${session("api", { Hostname: "api.example.com", "Credential Title": "radius", Us
 ${session("app", { Hostname: "app.example.com", Username: "deploy", "Password V2": secret("cd"), "Session Password Saved": "1" })}
       </key>`));
     const app = devices.find((device) => device.name === "app");
-    expect(logins).toEqual([{ key: "session:Prod/app", name: "app", username: "deploy", secret: secret("cd") }]);
+    expect(logins).toEqual([{ key: "session:Prod/app", name: "app", username: "deploy", secret: secret("cd"), shared: false }]);
     expect(bindings[devices.indexOf(app!)]).toBe("session:Prod/app");
   });
 
@@ -199,7 +199,7 @@ ${session("app", { Hostname: "app.example.com", Username: "deploy", "Password V2
 ${session("cmts", { Hostname: "cmts.example.com", "Password V2": secret("cd"), "Session Password Saved": "1" })}
       </key>`));
     const cmts = devices.find((device) => device.name === "cmts");
-    expect(logins).toEqual([{ key: "session:Prod/cmts", name: "cmts", username: "", secret: secret("cd") }]);
+    expect(logins).toEqual([{ key: "session:Prod/cmts", name: "cmts", username: "", secret: secret("cd"), shared: false }]);
     expect(bindings[devices.indexOf(cmts!)]).toBe("session:Prod/cmts");
   });
 

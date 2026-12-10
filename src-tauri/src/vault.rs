@@ -116,16 +116,17 @@ impl Vault {
     }
 
     fn save(&self, id: Option<Uuid>, fields: CredentialFields) -> Result<Vec<Credential>, String> {
-        self.upsert(id, fields, CredentialScope::Shared)
+        self.upsert(id, fields, None)
     }
 
-    /// A session-scoped login can never be widened into a shared one, but
-    /// importing a login that already exists in the vault adopts it.
+    /// An explicit scope comes from an import, which decides from the export
+    /// whether the login is shared. A manual save keeps the scope the entry
+    /// already had, and new manual entries are shared.
     fn upsert(
         &self,
         id: Option<Uuid>,
         fields: CredentialFields,
-        scope: CredentialScope,
+        scope: Option<CredentialScope>,
     ) -> Result<Vec<Credential>, String> {
         let password = fields.password.map(Zeroizing::new);
         let name = fields.name.trim().to_owned();
@@ -150,14 +151,14 @@ impl Vault {
             id: id.unwrap_or_else(Uuid::new_v4),
             name,
             username,
-            scope,
+            scope: scope.unwrap_or_default(),
         };
         if let Some(id) = id {
             let saved = entries
                 .iter_mut()
                 .find(|entry| entry.id == id)
                 .ok_or("The saved login could not be found.")?;
-            item.scope = saved.scope.max(scope);
+            item.scope = scope.unwrap_or(saved.scope);
             *saved = item.clone();
         } else {
             entries.push(item.clone());
@@ -251,6 +252,7 @@ impl Vault {
         name: &str,
         username: &str,
         password: &Zeroizing<String>,
+        scope: CredentialScope,
     ) -> Result<Uuid, String> {
         let (existing, label) = {
             let _lock = self.transaction()?;
@@ -270,7 +272,7 @@ impl Vault {
                 username: username.to_owned(),
                 password: Some(password.as_str().to_owned()),
             },
-            CredentialScope::Session,
+            Some(scope),
         )?;
         entries
             .iter()
@@ -416,24 +418,29 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("first-secret".to_string());
-        let first = vault.import_login("Radius", "netops", &password).unwrap();
+        let first = vault
+            .import_login("Site login", "netops", &password, CredentialScope::Shared)
+            .unwrap();
         // Importing the same export again refreshes the password in place.
         let again = vault
             .import_login(
-                "Radius",
+                "Site login",
                 "netops",
                 &Zeroizing::new("second-secret".to_string()),
+                CredentialScope::Shared,
             )
             .unwrap();
         assert_eq!(first, again);
         assert_eq!(vault.read().unwrap().len(), 1);
 
         // A different user under the same export name keeps its own entry.
-        let other = vault.import_login("Radius", "admin", &password).unwrap();
+        let other = vault
+            .import_login("Site login", "admin", &password, CredentialScope::Shared)
+            .unwrap();
         assert_ne!(other, first);
         let entries = vault.read().unwrap();
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[1].name, "Radius (2)");
+        assert_eq!(entries[1].name, "Site login (2)");
         assert_eq!(entries[1].username, "admin");
     }
 
@@ -442,7 +449,9 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let password = Zeroizing::new("secret".to_string());
-        let id = vault.import_login("Lab", "netops", &password).unwrap();
+        let id = vault
+            .import_login("Lab", "netops", &password, CredentialScope::Session)
+            .unwrap();
         assert_eq!(vault.read().unwrap()[0].scope, CredentialScope::Session);
 
         // Pruning keeps logins a saved device still points at.
@@ -455,37 +464,62 @@ mod tests {
     }
 
     #[test]
-    fn shared_logins_survive_pruning_and_can_be_adopted_by_an_import() {
+    fn shared_imports_stay_in_the_vault_and_session_imports_never_do() {
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
-        let saved = vault
-            .save(
-                None,
-                CredentialFields {
-                    name: "Lab".into(),
-                    username: "netops".into(),
-                    password: Some("secret".into()),
-                },
-            )
+        let password = Zeroizing::new("secret".to_string());
+        // A login from the export's Credentials store is shared: it survives
+        // pruning even while no saved device points at it.
+        let shared_login = vault
+            .import_login("Site login", "netops", &password, CredentialScope::Shared)
             .unwrap();
-        let shared = saved[0].id;
         vault.prune(&HashSet::new()).unwrap();
-        assert_eq!(vault.read().unwrap().len(), 1);
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].scope, CredentialScope::Shared);
+        assert_eq!(entries[0].id, shared_login);
 
-        // Re-importing an export that contains the same login adopts it, so an
-        // existing installation moves its imported logins out of the vault.
-        let imported = vault
-            .import_login("Lab", "netops", &Zeroizing::new("secret".into()))
+        // A password one session saved for itself stays with the session.
+        let single = vault
+            .import_login("Branch rack", "netops", &password, CredentialScope::Session)
             .unwrap();
-        assert_eq!(imported, shared);
+        vault.prune(&HashSet::new()).unwrap();
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, shared_login);
+        assert!(!entries.iter().any(|entry| entry.id == single));
+    }
+
+    #[test]
+    fn reimporting_moves_a_login_between_scopes() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let password = Zeroizing::new("secret".to_string());
+
+        // An earlier import filed everything as session-only; re-importing the
+        // same export now puts the shared credential back in the vault.
+        let first = vault
+            .import_login("Site login", "netops", &password, CredentialScope::Session)
+            .unwrap();
+        let promoted = vault
+            .import_login("Site login", "netops", &password, CredentialScope::Shared)
+            .unwrap();
+        assert_eq!(first, promoted);
+        assert_eq!(vault.read().unwrap()[0].scope, CredentialScope::Shared);
+
+        // The reverse import also wins: the export decides the scope.
+        let demoted = vault
+            .import_login("Site login", "netops", &password, CredentialScope::Session)
+            .unwrap();
+        assert_eq!(demoted, first);
         assert_eq!(vault.read().unwrap()[0].scope, CredentialScope::Session);
 
-        // A manual save never turns a session login back into a shared one.
+        // Editing a login by hand keeps the scope it already had.
         vault
             .save(
-                Some(shared),
+                Some(first),
                 CredentialFields {
-                    name: "Lab".into(),
+                    name: "Site login".into(),
                     username: "netops".into(),
                     password: None,
                 },
@@ -499,7 +533,12 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let vault = Vault::new(directory.path().to_path_buf());
         let id = vault
-            .import_login("", "netops", &Zeroizing::new("secret".to_string()))
+            .import_login(
+                "",
+                "netops",
+                &Zeroizing::new("secret".to_string()),
+                CredentialScope::Session,
+            )
             .unwrap();
         let entries = vault.read().unwrap();
         assert_eq!(entries[0].name, "netops login");
