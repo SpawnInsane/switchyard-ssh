@@ -7,3 +7,4 @@
 - Dependency updates now go through the develop, preview, and stable release flow, so security patches are tested in a release candidate before they reach a stable release.
 - A release candidate is no longer generated when a `pre-release` build lands while a `pre-release` → `main` pull request is open, so the pending release keeps the version it is being promoted with.
 - The automated version and release-note commits are now signed with a dedicated release key, so promotions no longer need a signature bypass.
+- The repository now publishes a code of conduct, contribution guidelines, and a pull request template, so every contribution follows the same review, branch, and release-note requirements.
