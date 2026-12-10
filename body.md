@@ -16,3 +16,4 @@
 - The repository now publishes a code of conduct, contribution guidelines, and a pull request template, so every contribution follows the same review, branch, and release-note requirements.
 - Fix a build break the dependency update introduced: the saved login import now uses the updated AES (CBC) library, so the app compiles and imports settings exports as before.
 - Logins that a settings export brought in now stay with the sessions that use them instead of filling the Credential vault: the vault lists only logins you create yourself, each device keeps showing its own login in the editor, and an imported login is removed once no saved session uses it. Re-import the same export to move logins that an earlier import added to the vault.
+- Drag the Device Manager to its narrowest width without it spilling over the workspace: the list, folder, and add buttons now wrap under the title instead of crossing the divider.
