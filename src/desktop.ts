@@ -117,6 +117,8 @@ export interface ExportedLogin {
   name: string;
   username: string;
   secret: string;
+  /** True when the export's shared Credentials store defines this login. */
+  shared: boolean;
 }
 
 export interface LoginImport {

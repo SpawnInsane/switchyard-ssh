@@ -164,6 +164,10 @@ pub struct ExportedLogin {
     pub name: String,
     pub username: String,
     pub secret: Option<String>,
+    /// Set for the export's shared Credentials store; the sessions that point at
+    /// one of those logins share it instead of owning it.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 #[derive(Serialize)]
@@ -222,7 +226,12 @@ pub async fn import_settings_logins(
                     continue;
                 }
             }
-            match vault.import_login(&login.name, username, &password) {
+            let scope = if login.shared {
+                crate::vault::CredentialScope::Shared
+            } else {
+                crate::vault::CredentialScope::Session
+            };
+            match vault.import_login(&login.name, username, &password, scope) {
                 Ok(id) => {
                     imported += 1;
                     ids.push(Some(id));

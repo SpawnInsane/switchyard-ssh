@@ -206,6 +206,9 @@ export interface SettingsLogin {
   username: string;
   /** `03:`/`02:` ciphertext of the saved password, or "" when none is stored. */
   secret: string;
+  /** True for the export's shared Credentials store, false for a password one
+   * session saved for itself. */
+  shared: boolean;
 }
 
 export interface DeviceImport {
@@ -279,6 +282,8 @@ export function parseSettingsExport(text: string): DeviceImport {
       name: credential.name,
       username: usernamePattern.test(credential.username) ? credential.username : "",
       secret: credential.secret,
+      // The export's Credentials store is shared: sessions only reference it.
+      shared: true,
     };
     logins.push(login);
     byTitle.set(title, login);
@@ -302,7 +307,14 @@ export function parseSettingsExport(text: string): DeviceImport {
     let login = title ? byTitle.get(title) : undefined;
     const secret = ciphertext(session.node);
     if (!login && secret && value(session.node, "Session Password Saved") !== "0") {
-      login = { key: `session:${session.key}`, name: clamp(session.name, 80) || sessionUser, username: sessionUser, secret };
+      login = {
+        key: `session:${session.key}`,
+        name: clamp(session.name, 80) || sessionUser,
+        username: sessionUser,
+        secret,
+        // A password only this session saved belongs with the session.
+        shared: false,
+      };
       logins.push(login);
     }
 
