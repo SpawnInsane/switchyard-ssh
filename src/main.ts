@@ -700,7 +700,55 @@ async function beginLogging(session: Session) {
   }
 }
 
+function promptUsername(host: string): Promise<string | null> {
+  const dialog = element<HTMLDialogElement>("username-prompt");
+  const form = element<HTMLFormElement>("username-prompt-form");
+  const input = element<HTMLInputElement>("username-prompt-value");
+  const hint = element("username-prompt-hint");
+  const error = element("username-prompt-error");
+  hint.textContent = `Enter the SSH username for ${host}. OpenSSH would otherwise try this computer's account.`;
+  input.value = "";
+  error.hidden = true;
+  return new Promise((resolve) => {
+    const finish = (value: string | null) => {
+      form.removeEventListener("submit", submit);
+      dialog.removeEventListener("close", dismissed);
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    const submit = (event: Event) => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!value) {
+        error.textContent = "Enter a username.";
+        error.hidden = false;
+        input.focus();
+        return;
+      }
+      if (!/^[A-Za-z0-9_.@-]{1,128}$/.test(value)) {
+        error.textContent = "Use letters, digits, and _ . @ - only (up to 128).";
+        error.hidden = false;
+        input.focus();
+        return;
+      }
+      finish(value);
+    };
+    const dismissed = () => finish(null);
+    form.addEventListener("submit", submit);
+    dialog.addEventListener("close", dismissed);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
 function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
+  const usingVault = useVault && Boolean(endpoint?.credentialId);
+  if (endpoint && !usingVault && (kind === "ssh" || kind === "sftp") && !endpoint.username.trim()) {
+    void promptUsername(endpoint.host).then((username) => {
+      if (username !== null) openSession({ ...endpoint, username }, name, kind, serial, useVault);
+    });
+    return;
+  }
   const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
     ...terminalOptions(endpoint),
