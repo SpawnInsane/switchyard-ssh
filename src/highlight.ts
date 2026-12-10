@@ -12,6 +12,11 @@ export interface KeywordRule {
   color: string;
   bold: boolean;
   caseSensitive: boolean;
+  /** Match `pattern` as a JavaScript regular expression instead of a literal substring. */
+  regex?: boolean;
+  reverse?: boolean;
+  underline?: boolean;
+  blink?: boolean;
 }
 
 export interface KeywordSet {
@@ -21,21 +26,42 @@ export interface KeywordSet {
   rules: KeywordRule[];
 }
 
+/** The profile format rejects keywords longer than 0x801 characters. */
+const PATTERN_LIMIT = 2048;
+
 const ESC = 0x1b;
-const RESET = "\u001b[22;39m";
+const RESET = "\u001b[22;24;25;27;39m";
 
 type State = "data" | "esc" | "csi" | "string" | "stringEsc";
 
 function sgr(rule: KeywordRule): string {
   const match = /^#?([0-9a-f]{6})$/i.exec(rule.color.trim());
-  const weight = rule.bold ? "1;" : "";
-  if (!match) return `\u001b[${weight}33m`;
+  const codes: string[] = [];
+  if (rule.bold) codes.push("1");
+  if (rule.underline) codes.push("4");
+  if (rule.blink) codes.push("5");
+  if (rule.reverse) codes.push("7");
+  const prefix = codes.length ? `${codes.join(";")};` : "";
+  if (!match) return `\u001b[${prefix}33m`;
   const value = Number.parseInt(match[1], 16);
-  return `\u001b[${weight}38;2;${(value >> 16) & 0xff};${(value >> 8) & 0xff};${value & 0xff}m`;
+  return `\u001b[${prefix}38;2;${(value >> 16) & 0xff};${(value >> 8) & 0xff};${value & 0xff}m`;
+}
+
+const regexCache = new Map<string, RegExp>();
+
+function compileRegex(rule: KeywordRule) {
+  const key = `${rule.caseSensitive ? "c" : "i"}\u0000${rule.pattern}`;
+  let compiled = regexCache.get(key);
+  if (!compiled) {
+    if (regexCache.size > 500) regexCache.clear();
+    compiled = new RegExp(rule.pattern, rule.caseSensitive ? "g" : "gi");
+    regexCache.set(key, compiled);
+  }
+  return compiled;
 }
 
 export function highlightText(input: string, rules: KeywordRule[]): string {
-  const usable = rules.filter((rule) => rule.pattern.length > 0 && rule.pattern.length <= 200);
+  const usable = rules.filter((rule) => rule.pattern.length > 0 && rule.pattern.length <= PATTERN_LIMIT);
   if (!usable.length) return input;
   const lower = input.toLowerCase();
   let index = 0;
@@ -43,11 +69,30 @@ export function highlightText(input: string, rules: KeywordRule[]): string {
   while (index < input.length) {
     let best: { index: number; length: number; markup: string } | null = null;
     for (const rule of usable) {
-      const needle = rule.caseSensitive ? rule.pattern : rule.pattern.toLowerCase();
-      const found = (rule.caseSensitive ? input : lower).indexOf(needle, index);
+      let found = -1;
+      let length = 0;
+      if (rule.regex) {
+        let compiled: RegExp;
+        try {
+          compiled = compileRegex(rule);
+        } catch {
+          continue;
+        }
+        compiled.lastIndex = index;
+        const match = compiled.exec(input);
+        // Zero-length matches would never advance the cursor.
+        if (match && match[0].length) {
+          found = match.index;
+          length = match[0].length;
+        }
+      } else {
+        const needle = rule.caseSensitive ? rule.pattern : rule.pattern.toLowerCase();
+        found = (rule.caseSensitive ? input : lower).indexOf(needle, index);
+        length = needle.length;
+      }
       if (found < 0) continue;
-      if (!best || found < best.index || (found === best.index && needle.length > best.length)) {
-        best = { index: found, length: needle.length, markup: sgr(rule) };
+      if (!best || found < best.index || (found === best.index && length > best.length)) {
+        best = { index: found, length, markup: sgr(rule) };
       }
     }
     if (!best) {
