@@ -700,17 +700,21 @@ async function beginLogging(session: Session) {
   }
 }
 
-function promptUsername(host: string): Promise<string | null> {
+function promptUsername(host: string, canRemember: boolean): Promise<{ username: string; remember: boolean } | null> {
   const dialog = element<HTMLDialogElement>("username-prompt");
   const form = element<HTMLFormElement>("username-prompt-form");
   const input = element<HTMLInputElement>("username-prompt-value");
   const hint = element("username-prompt-hint");
   const error = element("username-prompt-error");
+  const rememberField = element("username-prompt-remember-field");
+  const remember = element<HTMLInputElement>("username-prompt-remember");
   hint.textContent = `Enter the SSH username for ${host}. OpenSSH would otherwise try this computer's account.`;
   input.value = "";
   error.hidden = true;
+  remember.checked = false;
+  rememberField.hidden = !canRemember;
   return new Promise((resolve) => {
-    const finish = (value: string | null) => {
+    const finish = (value: { username: string; remember: boolean } | null) => {
       form.removeEventListener("submit", submit);
       dialog.removeEventListener("close", dismissed);
       if (dialog.open) dialog.close();
@@ -725,13 +729,13 @@ function promptUsername(host: string): Promise<string | null> {
         input.focus();
         return;
       }
-      if (!/^[A-Za-z0-9_.@-]{1,128}$/.test(value)) {
-        error.textContent = "Use letters, digits, and _ . @ - only (up to 128).";
+      if (!/^[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,127}$/.test(value)) {
+        error.textContent = "Use letters, digits, and _ . @ - only, not starting with a dash (up to 128).";
         error.hidden = false;
         input.focus();
         return;
       }
-      finish(value);
+      finish({ username: value, remember: canRemember && remember.checked });
     };
     const dismissed = () => finish(null);
     form.addEventListener("submit", submit);
@@ -741,11 +745,30 @@ function promptUsername(host: string): Promise<string | null> {
   });
 }
 
+/// Saves a username to a device so future connections skip the prompt.
+function rememberUsername(profile: Profile, username: string): Promise<void> {
+  const { id, ...fields } = profile;
+  return desktop.saveProfile(id, { ...fields, username }).then((saved) => {
+    setProfiles(saved);
+  }).catch(() => {
+    // Remembering is best-effort; the connection still proceeds.
+  });
+}
+
 function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
   const usingVault = useVault && Boolean(endpoint?.credentialId);
   if (endpoint && !usingVault && (kind === "ssh" || kind === "sftp") && !endpoint.username.trim()) {
-    void promptUsername(endpoint.host).then((username) => {
-      if (username !== null) openSession({ ...endpoint, username }, name, kind, serial, useVault);
+    const device =
+      "id" in endpoint && typeof endpoint.id === "string" ? (endpoint as unknown as Profile) : null;
+    void promptUsername(endpoint.host, device !== null).then((choice) => {
+      if (!choice) return;
+      const connect = () =>
+        openSession({ ...endpoint, username: choice.username }, name, kind, serial, useVault);
+      if (device && choice.remember) {
+        void rememberUsername(device, choice.username).then(connect);
+      } else {
+        connect();
+      }
     });
     return;
   }
