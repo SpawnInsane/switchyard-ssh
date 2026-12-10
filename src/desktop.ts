@@ -13,6 +13,11 @@ export function openReleasePage(url: string): Promise<void> {
   return invoke("open_release_page", { url });
 }
 
+export function openIssuePage(url: string): Promise<void> {
+  if (!isTauri()) throw new Error("Open the desktop app to open an issue form.");
+  return invoke("open_issue_page", { url });
+}
+
 export interface UpdateProgress {
   event: "started" | "downloading" | "installing";
   version?: string;

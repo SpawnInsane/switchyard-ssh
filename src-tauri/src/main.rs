@@ -67,6 +67,7 @@ fn main() {
             ssh::set_session_logging,
             updates::check_for_update,
             updates::open_release_page,
+            updates::open_issue_page,
             updates::install_update,
             updates::restart_app,
         ])

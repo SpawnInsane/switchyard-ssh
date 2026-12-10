@@ -1,5 +1,6 @@
 # Release notes
 
+- Report a bug or request a feature straight from the status bar: **Report a bug** and **Request a feature** open the repository's GitHub issue form with the matching template already selected, a title prefix, and — for bug reports — the installed version and your operating system filled in where they can be detected.
 - Import keyword lists from `.ini` files into **Keyword highlighting**, with their colours, bold, reverse video, underline, blink, match-case, and regular-expression patterns preserved. Re-importing the same list updates it in place.
 - Keep the Session Manager in the order you set: the sort selector is gone, and sessions and folders stay where you drop them. Use drag and drop, or **Move up** and **Move down** in the right-click menu, to arrange them.
 - Resize the Session Manager by dragging its right edge, double-click the edge or press **Enter** on it to restore the default width, and minimize the whole panel to a narrow rail from the toolbar.
