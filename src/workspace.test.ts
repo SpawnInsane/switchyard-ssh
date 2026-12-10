@@ -24,7 +24,7 @@ describe("device backups", () => {
         uniqueName: false,
         append: false,
       },
-    }), "devices.json");
+    }), "devices.json").devices;
     expect(device.protocol).toBe("telnet");
     expect(device.logon?.expectSend[0]).toEqual({ expect: "Username:", send: "admin\r", timeoutMs: 5_000 });
     expect(device.logging?.mode).toBe("screen");
@@ -32,13 +32,13 @@ describe("device backups", () => {
   });
 
   it("defaults legacy backups to SSH", () => {
-    const [device] = parseDevices(backup({ host: "core.example" }), "devices.json");
+    const [device] = parseDevices(backup({ host: "core.example" }), "devices.json").devices;
     expect(device.protocol).toBe("ssh");
     expect(device.name).toBe("core.example");
   });
 
   it("accepts a protocol column in CSV imports and rejects unknown transports", () => {
-    const [device] = parseDevices("host,protocol,port\nedge.example,telnet,2323\n", "devices.csv");
+    const [device] = parseDevices("host,protocol,port\nedge.example,telnet,2323\n", "devices.csv").devices;
     expect(device.protocol).toBe("telnet");
     expect(device.port).toBe(2323);
     expect(() => parseDevices("host,protocol\nedge.example,tn3270\n", "devices.csv")).toThrow(/protocol/i);

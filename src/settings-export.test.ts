@@ -8,6 +8,9 @@ const session = (name: string, fields: Record<string, string>, description: stri
         <string name="Protocol Name">${fields["Protocol Name"] ?? "SSH2"}</string>
         <string name="Hostname">${fields.Hostname ?? ""}</string>
         <string name="Username">${fields.Username ?? ""}</string>
+        <string name="Credential Title">${fields["Credential Title"] ?? ""}</string>
+        <string name="Password V2">${fields["Password V2"] ?? ""}</string>
+        ${fields["Session Password Saved"] ? `<dword name="Session Password Saved">${fields["Session Password Saved"]}</dword>` : ""}
         <dword name="${fields["Protocol Name"] === "Telnet" ? "Port" : "[SSH2] Port"}">${fields.Port ?? ""}</dword>
         <string name="Firewall Name">${fields["Firewall Name"] ?? "None"}</string>
         <string name="Identity Filename V2">${fields["Identity Filename V2"] ?? ""}</string>
@@ -16,7 +19,17 @@ const session = (name: string, fields: Record<string, string>, description: stri
         <array name="Description">${description.map((line) => `<string>${line}</string>`).join("")}</array>
       </key>`;
 
-const exportFile = (sessions: string) => `<?xml version="1.0" encoding="UTF-8"?>
+const credential = (name: string, fields: Record<string, string>) => `
+      <key name="${name}">
+        <string name="Username">${fields.Username ?? ""}</string>
+        <string name="Credential Title">${fields["Credential Title"] ?? ""}</string>
+        <string name="Password V2">${fields["Password V2"] ?? ""}</string>
+      </key>`;
+
+/** Structurally valid export ciphertext; this module never decrypts it. */
+const secret = (seed: string) => `03:${seed.repeat(20)}`;
+
+const exportFile = (sessions: string, credentials = "") => `<?xml version="1.0" encoding="UTF-8"?>
 <!-- Settings export -->
 <Config version="3.0">
   <string name="Product Version">Version 9.6.4 (x64 build 3695)</string>
@@ -33,11 +46,13 @@ ${session("edge", { Hostname: "edge.example.com", Username: "operator", Port: "2
     </key>
 ${sessions}
   </key>
+  <key name="Credentials">${credentials}
+  </key>
 </Config>`;
 
 describe("settings exports", () => {
   it("imports nested folders, transports, ports and descriptions", () => {
-    const [router, console, edge] = parseSettingsExport(exportFile(""));
+    const [router, console, edge] = parseSettingsExport(exportFile("")).devices;
     expect(router).toMatchObject({
       name: "router-01",
       group: "Lab/Core",
@@ -51,9 +66,11 @@ describe("settings exports", () => {
     expect(edge).toMatchObject({ name: "edge", group: "Lab", port: 2222 });
   });
 
-  it("never carries password material into a profile", () => {
-    const [router] = parseSettingsExport(exportFile(""));
-    expect(JSON.stringify(router)).not.toMatch(/Passphrase|secret|Password/);
+  it("never carries password material or the export passphrase into a profile", () => {
+    const { devices } = parseSettingsExport(exportFile("", credential("Radius", { Username: "netops", "Password V2": secret("ab") })));
+    for (const device of devices) {
+      expect(JSON.stringify(device)).not.toMatch(/Passphrase|secret|Password|03:|02:/);
+    }
   });
 
   it("skips template sessions, unsupported transports and hostless sessions", () => {
@@ -65,7 +82,7 @@ describe("settings exports", () => {
       </key>
 ${session("rdp-box", { Hostname: "10.0.0.9", "Protocol Name": "RDP" })}
 ${session("serial-box", { Hostname: "10.0.0.10", "Protocol Name": "Serial" })}
-${session("empty-host", { Hostname: "" })}`));
+${session("empty-host", { Hostname: "" })}`)).devices;
     expect(devices.map((device) => device.name)).toEqual(["router-01", "console", "edge"]);
   });
 
@@ -73,7 +90,7 @@ ${session("empty-host", { Hostname: "" })}`));
     const devices = parseSettingsExport(exportFile(`
       <key name="Prod">
 ${session("web", { Hostname: "web.example.com", Username: "deploy", "Firewall Name": "Session:Lab/Core/router-01" })}
-      </key>`));
+      </key>`)).devices;
     const web = devices.find((device) => device.name === "web");
     expect(web?.options?.jumpHost).toBe("admin@10.0.0.1");
     const edge = devices.find((device) => device.name === "edge");
@@ -85,7 +102,7 @@ ${session("web", { Hostname: "web.example.com", Username: "deploy", "Firewall Na
       <key name="Prod">
 ${session("web", { Hostname: "web.example.com", "Firewall Name": "Session:Missing/session" })}
 ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" })}
-      </key>`));
+      </key>`)).devices;
     for (const device of devices.filter((entry) => entry.name === "web" || entry.name === "db")) {
       expect(device.options?.jumpHost ?? "").toBe("");
     }
@@ -95,7 +112,7 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
     const long = ["Minnesota", "Currie", "Commercial", "PON", "OLT-01", "Very Long Site Name Here"];
     const xml = `<?xml version="1.0"?><Config version="3.0"><key name="Sessions">${long.reduce(
       (open, folder) => `${open}<key name="${folder}">`, "")}${session("olt", { Hostname: "10.1.1.1" })}${"</key>".repeat(long.length)}</key></Config>`;
-    const [device] = parseSettingsExport(xml);
+    const [device] = parseSettingsExport(xml).devices;
     expect([...(device.group ?? "")].length).toBeLessThanOrEqual(60);
     expect(device.group?.endsWith("Very Long Site Name Here")).toBe(true);
   });
@@ -113,7 +130,7 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
         <dword name="Agent Forwarding">1</dword>
       </key>
     </key></Config>`;
-    const [device] = parseSettingsExport(xml);
+    const [device] = parseSettingsExport(xml).devices;
     expect(device.name).toBe("R&D \"lab\"");
     expect(device.options).toMatchObject({ identityFile: "~/id_ed25519", compression: true, forwardAgent: true });
   });
@@ -134,11 +151,74 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
         <dword name="[SSH2] Port" value="2222"/>
       </key>
     </key></Config>`;
-    expect(parseSettingsExport(xml)).toEqual([expect.objectContaining({ host: "edge.example.com", port: 2222, protocol: "ssh" })]);
+    expect(parseSettingsExport(xml).devices).toEqual([expect.objectContaining({ host: "edge.example.com", port: 2222, protocol: "ssh" })]);
   });
 
   it("is reached through the device import dispatcher", () => {
-    const [device] = parseDevices(exportFile(""), "export.xml");
+    const [device] = parseDevices(exportFile(""), "export.xml").devices;
     expect(device.host).toBe("10.0.0.1");
+  });
+
+  it("imports saved credentials and ties each session to the one it names", () => {
+    const { devices, logins, bindings } = parseSettingsExport(exportFile(`
+      <key name="Prod">
+${session("web", { Hostname: "web.example.com", "Credential Title": "Radius" })}
+${session("api", { Hostname: "api.example.com", "Credential Title": "radius", Username: "deploy" })}
+      </key>`, credential("Adtran Alianza", { Username: "admin", "Credential Title": "Radius", "Password V2": secret("ef") })
+      + credential("Radius", { Username: "netops", "Password V2": secret("ab") })));
+
+    // The credential's own name — not the `Credential Title` field it carries — is what
+    // sessions reference, matching how the client resolves the entry.
+    expect(logins).toEqual([
+      { key: "credential:adtran alianza", name: "Adtran Alianza", username: "admin", secret: secret("ef") },
+      { key: "credential:radius", name: "Radius", username: "netops", secret: secret("ab") },
+    ]);
+
+    const web = devices.find((device) => device.name === "web");
+    const api = devices.find((device) => device.name === "api");
+    expect(web?.username).toBe("netops");
+    expect(api?.username).toBe("netops");
+    expect(bindings[devices.indexOf(web!)]).toBe("credential:radius");
+    expect(bindings[devices.indexOf(api!)]).toBe("credential:radius");
+    expect(bindings.filter((binding) => binding !== null)).toHaveLength(2);
+  });
+
+  it("gives a session with its own saved password a login of its own", () => {
+    const { devices, logins, bindings } = parseSettingsExport(exportFile(`
+      <key name="Prod">
+${session("app", { Hostname: "app.example.com", Username: "deploy", "Password V2": secret("cd"), "Session Password Saved": "1" })}
+      </key>`));
+    const app = devices.find((device) => device.name === "app");
+    expect(logins).toEqual([{ key: "session:Prod/app", name: "app", username: "deploy", secret: secret("cd") }]);
+    expect(bindings[devices.indexOf(app!)]).toBe("session:Prod/app");
+  });
+
+  it("keeps a saved session password even when no username is stored", () => {
+    const { devices, logins, bindings } = parseSettingsExport(exportFile(`
+      <key name="Prod">
+${session("cmts", { Hostname: "cmts.example.com", "Password V2": secret("cd"), "Session Password Saved": "1" })}
+      </key>`));
+    const cmts = devices.find((device) => device.name === "cmts");
+    expect(logins).toEqual([{ key: "session:Prod/cmts", name: "cmts", username: "", secret: secret("cd") }]);
+    expect(bindings[devices.indexOf(cmts!)]).toBe("session:Prod/cmts");
+  });
+
+  it("leaves a session without a stored password unbound", () => {
+    const { devices, logins, bindings } = parseSettingsExport(exportFile(`
+      <key name="Prod">
+${session("pubkey", { Hostname: "auth.example.com", Username: "deploy", "Session Password Saved": "0", "Password V2": secret("cd") })}
+      </key>`));
+    expect(logins).toEqual([]);
+    expect(bindings.every((binding) => binding === null)).toBe(true);
+    expect(devices.find((device) => device.name === "pubkey")?.username).toBe("deploy");
+  });
+
+  it("ignores password values that are not export ciphertext", () => {
+    const { devices, logins } = parseSettingsExport(exportFile(`
+      <key name="Prod">
+${session("odd", { Hostname: "odd.example.com", Username: "deploy", "Password V2": "not-a-ciphertext" })}
+      </key>`, credential("Broken", { Username: "netops", "Password V2": "03:zz" })));
+    expect(logins).toEqual([]);
+    expect(devices.find((device) => device.name === "odd")?.username).toBe("deploy");
   });
 });

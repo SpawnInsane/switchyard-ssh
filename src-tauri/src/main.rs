@@ -6,6 +6,7 @@ mod exports;
 mod known_hosts;
 mod logging;
 mod profiles;
+mod settings_export;
 mod ssh;
 mod telnet;
 mod updates;
@@ -50,6 +51,7 @@ fn main() {
             vault::list_credentials,
             vault::save_credential,
             vault::delete_credential,
+            settings_export::import_settings_logins,
             exports::save_text,
             exports::open_printable,
             known_hosts::list_known_hosts,

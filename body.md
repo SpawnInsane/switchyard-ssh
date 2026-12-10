@@ -7,3 +7,6 @@
 - Dependency updates now go through the develop, preview, and stable release flow, so security patches are tested in a release candidate before they reach a stable release.
 - A release candidate is no longer generated when a `pre-release` build lands while a `pre-release` → `main` pull request is open, so the pending release keeps the version it is being promoted with.
 - The automated version and release-note commits are now signed with a dedicated release key, so promotions no longer need a signature bypass.
+- Importing a settings export now brings your saved logins with it: each saved credential becomes a vault login, and every session is tied to the login it used.
+- If the export is protected by a configuration passphrase, the import asks for it once and shows which logins it unlocks; skip it to import the sessions without those passwords.
+- Re-importing the same export updates the logins in place instead of duplicating them.

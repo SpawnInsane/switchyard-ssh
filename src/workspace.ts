@@ -1,5 +1,6 @@
 import type { DeviceTerminalPreferences, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
 import { parseSettingsExport } from "./settings-export";
+import type { DeviceImport } from "./settings-export";
 
 export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
@@ -219,24 +220,25 @@ export function buildDeviceBackup(profiles: readonly Profile[], redact = false):
   return JSON.stringify({ version: 1, devices }, null, 2);
 }
 
-export function parseDevices(text: string, filename: string): ProfileFields[] {
+export function parseDevices(text: string, filename: string): DeviceImport {
   const content = text.replace(/^\uFEFF/, "");
   if (filename.toLowerCase().endsWith(".xml")) return parseSettingsExport(content);
+  const plain = (devices: ProfileFields[]): DeviceImport => ({ devices, logins: [], bindings: devices.map(() => null) });
   if (filename.toLowerCase().endsWith(".json")) {
     const backup: unknown = JSON.parse(content);
     if (typeof backup !== "object" || backup === null || !("devices" in backup)
       || !Array.isArray(backup.devices) || !("version" in backup) || backup.version !== 1) {
       throw new Error("Choose a Switchyard device backup with version 1.");
     }
-    return backup.devices.map(readBackupDevice);
+    return plain(backup.devices.map(readBackupDevice));
   }
   const [header, ...rows] = parseDelimited(content, filename.toLowerCase().endsWith(".tsv") ? "\t" : ",");
   const columns = header?.map((cell) => cell.trim().toLowerCase()) ?? [];
   if (!columns.includes("host")) throw new Error("The first row must contain a host column.");
   const lookup = (column: string) => columns.indexOf(column);
-  return rows.map((row, index) => {
+  return plain(rows.map((row, index) => {
     if (row.length !== columns.length) throw new Error(`Device row ${index + 2} has the wrong number of columns.`);
     const get = (column: string) => row[lookup(column)]?.trim() ?? "";
     return readBackupDevice({ host: get("host"), name: get("name"), username: get("username"), group: get("group"), port: get("port"), protocol: get("protocol"), description: get("description") });
-  });
+  }));
 }

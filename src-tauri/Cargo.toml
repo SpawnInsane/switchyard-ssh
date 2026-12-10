@@ -8,7 +8,10 @@ edition = "2024"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+aes = "0.8"
 base64 = "0.23"
+blowfish = { version = "0.10", features = ["bcrypt"] }
+cbc = "0.1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 portable-pty = "0.9"
