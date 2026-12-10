@@ -22,6 +22,7 @@ import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
 import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
 import versionInfo from "./version.json";
+import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -1492,6 +1493,20 @@ appVersionNote.hidden = true;
 element("app-version-value").textContent = appVersion;
 element("update-current").textContent = `Installed version ${appVersion}.`;
 appVersionButton.title = `Switchyard SSH ${appVersion} — check for updates`;
+
+// ---- Feedback forms -----------------------------------------------------
+function openFeedbackForm(kind: FeedbackKind) {
+  const url = buildIssueUrl(kind, { version: appVersion, platform: detectPlatform(navigator.userAgent) });
+  if (!desktop.isDesktop()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  void desktop.openIssuePage(url).catch((error) => message(errorMessage(error)));
+}
+
+element("report-bug").addEventListener("click", () => openFeedbackForm("bug"));
+element("request-feature").addEventListener("click", () => openFeedbackForm("feature"));
+
 updateAuto.checked = updatePreferences.auto;
 updatePrereleases.checked = updatePreferences.prereleases;
 

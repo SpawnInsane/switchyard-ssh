@@ -15,6 +15,7 @@ use tauri_plugin_updater::UpdaterExt;
 
 const RELEASES_URL: &str = "https://api.github.com/repos/SpawnInsane/switchyard-ssh/releases?per_page=50";
 const RELEASE_PAGE_PREFIX: &str = "https://github.com/SpawnInsane/switchyard-ssh/releases/";
+const ISSUE_FORM_PREFIX: &str = "https://github.com/SpawnInsane/switchyard-ssh/issues/new?";
 const STABLE_MANIFEST: &str = "https://github.com/SpawnInsane/switchyard-ssh/releases/latest/download/latest.json";
 const RELEASE_DOWNLOAD: &str = "https://github.com/SpawnInsane/switchyard-ssh/releases/download";
 
@@ -138,6 +139,18 @@ fn valid_release_url(url: &str) -> bool {
         })
 }
 
+fn valid_issue_url(url: &str) -> bool {
+    let Some(query) = url.strip_prefix(ISSUE_FORM_PREFIX) else {
+        return false;
+    };
+    !query.is_empty()
+        && url.len() <= 1024
+        && query.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || matches!(character, '-' | '_' | '.' | '~' | '/' | '?' | '&' | '=' | '%' | ':' | '+')
+        })
+}
+
 fn select_error(status: u16) -> String {
     match status {
         403 | 429 => "GitHub rate limited the update check. Try again in a few minutes.".to_string(),
@@ -192,6 +205,15 @@ pub fn open_release_page(url: String) -> Result<(), String> {
         return Err("Open a release page from the Switchyard SSH repository.".into());
     }
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| "Could not open the release page in a browser.".to_string())
+}
+
+/// Open a pre-filled issue form from this repository in the operator's default browser.
+#[tauri::command]
+pub fn open_issue_page(url: String) -> Result<(), String> {
+    if !valid_issue_url(&url) {
+        return Err("Open an issue form from the Switchyard SSH repository.".into());
+    }
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|_| "Could not open the issue form in a browser.".to_string())
 }
 
 /// Progress reported while an in-place update installs.
@@ -366,5 +388,22 @@ mod tests {
         assert!(!valid_release_url("https://github.com/SpawnInsane/switchyard-ssh/releases/tag/v1?x=1"));
         assert!(!valid_release_url("javascript:alert(1)"));
         assert!(!valid_release_url("https://github.com/SpawnInsane/switchyard-ssh/releases/"));
+    }
+
+    #[test]
+    fn only_opens_issue_forms_from_this_repository() {
+        assert!(valid_issue_url(
+            "https://github.com/SpawnInsane/switchyard-ssh/issues/new?template=bug-report.yml&title=%5BBug%5D%3A+&app-version=v0.1.0&platform=Linux"
+        ));
+        assert!(valid_issue_url(
+            "https://github.com/SpawnInsane/switchyard-ssh/issues/new?template=feature-request.yml&title=%5BFeature%5D%3A+"
+        ));
+        assert!(!valid_issue_url("https://github.com/SpawnInsane/switchyard-ssh/issues/new?"));
+        assert!(!valid_issue_url("https://github.com/SpawnInsane/switchyard-ssh/issues"));
+        assert!(!valid_issue_url("https://github.com/other/repo/issues/new?template=bug-report.yml"));
+        assert!(!valid_issue_url("http://github.com/SpawnInsane/switchyard-ssh/issues/new?template=bug-report.yml"));
+        assert!(!valid_issue_url("https://github.com/SpawnInsane/switchyard-ssh/issues/new?body=<script>"));
+        assert!(!valid_issue_url("https://github.com/SpawnInsane/switchyard-ssh/issues/new?body=a#fragment"));
+        assert!(!valid_issue_url("javascript:alert(1)"));
     }
 }
