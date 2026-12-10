@@ -1,4 +1,5 @@
 import { emptyKeywordSet, type KeywordRule, type KeywordSet } from "./highlight";
+import { parseKeywordIni } from "./keyword-ini";
 import { keys, readStored } from "./workspace";
 
 /** Keyword sets shared by every open terminal. */
@@ -32,11 +33,21 @@ class KeywordStore {
 export const keywords = new KeywordStore();
 
 const palette = ["#ffcc00", "#ff6b6b", "#6be6b7", "#88b7f3", "#c6a8ee", "#83d4e4"];
+const flags = new Set(["bold", "reverse", "underline", "blink", "case", "regex"]);
+const colorPattern = /^#[0-9a-f]{6}$/i;
 
 export function formatRules(rules: KeywordRule[]): string {
   return rules
-    .map((rule) => [rule.pattern, rule.color, rule.bold ? "bold" : "", rule.caseSensitive ? "case" : ""]
-      .filter(Boolean).join(" | "))
+    .map((rule) => [
+      rule.pattern,
+      rule.color,
+      rule.bold ? "bold" : "",
+      rule.reverse ? "reverse" : "",
+      rule.underline ? "underline" : "",
+      rule.blink ? "blink" : "",
+      rule.caseSensitive ? "case" : "",
+      rule.regex ? "regex" : "",
+    ].filter(Boolean).join(" | "))
     .join("\n");
 }
 
@@ -45,23 +56,41 @@ export function parseRules(text: string): { rules: KeywordRule[]; error: string 
   for (const [index, raw] of text.split(/\r?\n/).entries()) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
-    const [patternRaw, colorRaw, ...flags] = line.split("|").map((part) => part.trim());
+    // Split on every pipe, then peel the optional trailing flag words and
+    // colour back off. Joining the rest preserves pipes inside regular
+    // expressions such as `up|down`.
+    const parts = line.split("|").map((part) => part.trim());
+    let flagsText: string[] = [];
+    while (parts.length > 1) {
+      const last = parts[parts.length - 1].split(/\s+/).filter(Boolean);
+      if (!last.length || !last.every((word) => flags.has(word.toLowerCase()))) break;
+      flagsText = [...last.map((word) => word.toLowerCase()), ...flagsText];
+      parts.pop();
+    }
+    let color = "";
+    if (parts.length > 1 && colorPattern.test(parts[parts.length - 1])) {
+      color = parts.pop()!;
+    }
+    const patternRaw = parts.join("|").trim();
     if (!patternRaw) {
       return { rules, error: `Line ${index + 1} needs a keyword.` };
     }
-    if (patternRaw.length > 200) {
-      return { rules, error: `Line ${index + 1} is longer than 200 characters.` };
+    if (patternRaw.length > 2048) {
+      return { rules, error: `Line ${index + 1} is longer than 2048 characters.` };
     }
-    const color = colorRaw && /^#[0-9a-f]{6}$/i.test(colorRaw) ? colorRaw : palette[index % palette.length];
-    const lowered = flags.map((flag) => flag.toLowerCase());
+    const chosen = color || palette[index % palette.length];
     rules.push({
       pattern: patternRaw,
-      color,
-      bold: lowered.includes("bold"),
-      caseSensitive: lowered.includes("case"),
+      color: chosen as string,
+      bold: flagsText.includes("bold"),
+      reverse: flagsText.includes("reverse"),
+      underline: flagsText.includes("underline"),
+      blink: flagsText.includes("blink"),
+      caseSensitive: flagsText.includes("case"),
+      regex: flagsText.includes("regex"),
     });
-    if (rules.length >= 200) {
-      return { rules, error: "Use at most 200 keywords per set." };
+    if (rules.length >= 500) {
+      return { rules, error: "Use at most 500 keywords per set." };
     }
   }
   return { rules, error: null };
@@ -77,6 +106,9 @@ export function bindKeywordEditor() {
   const enabled = get<HTMLInputElement>("keyword-enabled");
   const error = get("keyword-error");
   const reset = get<HTMLButtonElement>("keyword-reset");
+  const importButton = get<HTMLButtonElement>("keyword-import");
+  const importInput = get<HTMLInputElement>("keyword-import-file");
+  const importStatus = get("keyword-import-status");
   let editing: string | null = null;
 
   function showError(text = "") {
@@ -153,10 +185,49 @@ export function bindKeywordEditor() {
 
   get("keywords-tool").addEventListener("click", () => {
     clear();
+    importStatus.textContent = "";
     render();
     dialog.showModal();
   });
   reset.addEventListener("click", clear);
+  importButton.addEventListener("click", () => importInput.click());
+  importInput.addEventListener("change", async () => {
+    const files = [...(importInput.files ?? [])];
+    importInput.value = "";
+    if (!files.length) return;
+    showError();
+    importStatus.textContent = "";
+    try {
+      const sets = [...keywords.sets];
+      let imported = 0;
+      let importedRules = 0;
+      let skipped = 0;
+      for (const file of files) {
+        if (file.size > 1024 * 1024) throw new Error(`${file.name} is larger than 1 MB.`);
+        const parsed = parseKeywordIni(await file.text(), file.name);
+        const existing = sets.findIndex((entry) => entry.name.toLowerCase() === parsed.name.toLowerCase());
+        const set: KeywordSet = {
+          id: existing >= 0 ? sets[existing].id : crypto.randomUUID(),
+          name: parsed.name,
+          enabled: true,
+          rules: parsed.rules,
+        };
+        if (existing >= 0) sets[existing] = set;
+        else sets.push(set);
+        imported += 1;
+        importedRules += parsed.rules.length;
+        skipped += parsed.skipped;
+      }
+      keywords.replace(sets);
+      render();
+      const setLabel = imported === 1 ? "set" : "sets";
+      const ruleLabel = importedRules === 1 ? "keyword" : "keywords";
+      const skippedLabel = skipped ? ` Skipped ${skipped} record${skipped === 1 ? "" : "s"} this app cannot render.` : "";
+      importStatus.textContent = `Imported ${imported} ${setLabel} with ${importedRules} ${ruleLabel}.${skippedLabel}`;
+    } catch (failure) {
+      showError(failure instanceof Error ? failure.message : "Import failed.");
+    }
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     const parsed = parseRules(rulesText.value);

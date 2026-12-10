@@ -609,6 +609,7 @@
       </header>
       <div class="dialog-fields">
         <div id="keyword-sets"></div>
+        <p id="keyword-import-status" class="library-message" role="status"></p>
         <form id="keyword-form" class="dialog-fields">
           <h3 id="keyword-editor-title">Add keyword set</h3>
           <div class="field-row">
@@ -616,9 +617,11 @@
             <label class="checkbox-line"><input type="checkbox" id="keyword-enabled" checked> Enabled</label>
           </div>
           <label>Keywords<textarea id="keyword-rules" rows="6" placeholder="CPU load | #ff6b6b | bold&#10;ERROR | #ffcc00" spellcheck="false"></textarea></label>
-          <p>One keyword per line: <code>text | #rrggbb | bold | case</code>. Colour and flags are optional.</p>
+          <p>One keyword per line: <code>text | #rrggbb | bold | case | regex</code>. Colour and flags are optional; <code>regex</code> treats the text as a regular expression.</p>
           <p class="form-error" id="keyword-error" role="alert" hidden></p>
           <div class="inline-controls">
+            <button type="button" class="button small secondary" id="keyword-import">Import .ini file</button>
+            <input id="keyword-import-file" type="file" accept=".ini,text/plain" multiple hidden>
             <button type="button" class="button small secondary" id="keyword-reset">New set</button>
             <button type="submit" class="button primary small">Save set</button>
           </div>
