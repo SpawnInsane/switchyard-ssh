@@ -750,12 +750,18 @@ function rememberUsername(profile: Profile, username: string): Promise<void> {
   const { id, ...fields } = profile;
   return desktop.saveProfile(id, { ...fields, username }).then((saved) => {
     setProfiles(saved);
-  }).catch(() => {
-    // Remembering is best-effort; the connection still proceeds.
+    renderDevices();
+  }).catch((error: unknown) => {
+    message(`Could not save the username: ${errorMessage(error)}`);
   });
 }
 
 function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
+  if (endpoint && "id" in endpoint && typeof endpoint.id === "string" && !endpoint.username.trim()) {
+    const id = endpoint.id;
+    const current = profiles.find((profile) => profile.id === id);
+    if (current?.username) endpoint = { ...endpoint, username: current.username };
+  }
   const usingVault = useVault && Boolean(endpoint?.credentialId);
   if (endpoint && !usingVault && (kind === "ssh" || kind === "sftp") && !endpoint.username.trim()) {
     const device =
