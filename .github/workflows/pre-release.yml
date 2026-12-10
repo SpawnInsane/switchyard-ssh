@@ -267,9 +267,30 @@ jobs:
               if [ "$RELEASE_STATE" = "draft ${TARGET_COMMIT}" ]; then
                 echo "Discarding the draft release ${RELEASE_TAG} left by an earlier attempt."
                 retry gh release delete "$RELEASE_TAG" --yes
-                # Drop the tag too, so the create below makes one at TARGET_COMMIT
-                # instead of attaching to a tag a previous attempt left behind.
-                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" >/dev/null 2>&1 || true
+                # A tag left at another commit would make the recreated release
+                # point somewhere other than TARGET_COMMIT, so read it and move
+                # it if needed. A swallowed delete would fail open here, and a
+                # transient read error must not be mistaken for "no tag".
+                tag_sha=""
+                for attempt in 1 2 3 4 5; do
+                  if out="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1)"; then
+                    tag_sha="$(printf '%s' "$out" | jq -r '.object.sha')"
+                    break
+                  fi
+                  case "$out" in
+                    *"HTTP 404"*) break ;;
+                  esac
+                  if [ "$attempt" -ge 5 ]; then
+                    echo "::error::Could not read tag ${RELEASE_TAG}: ${out}"
+                    exit 1
+                  fi
+                  sleep "$((10 * attempt))"
+                done
+                if [ -n "$tag_sha" ] && [ "$tag_sha" != "$TARGET_COMMIT" ]; then
+                  echo "Tag ${RELEASE_TAG} points at ${tag_sha}; moving it to ${TARGET_COMMIT}."
+                  retry gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" \
+                    -f sha="$TARGET_COMMIT" -F force=true >/dev/null
+                fi
               else
                 echo "::error::Release ${RELEASE_TAG} already exists (${RELEASE_STATE}); this run needs no release, or a draft for ${TARGET_COMMIT}. Delete it and re-run."
                 exit 1
@@ -296,15 +317,16 @@ jobs:
 
           retry gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
 
-          # Publish only when every staged asset actually landed, so a partially
-          # uploaded release never becomes the one clients update from.
-          expected="${#assets[@]}"
-          uploaded="$(retry gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')"
-          if [ "$uploaded" != "$expected" ]; then
-            echo "::error::Release ${RELEASE_TAG} has ${uploaded} assets; expected ${expected}."
+          # Publish only when the release carries exactly the staged assets, so a
+          # partial upload — or a stale name from an earlier attempt — never
+          # becomes the set clients update from.
+          expected_names="$(printf '%s\n' "${assets[@]}" | sed 's|.*/||' | sort | paste -sd ' ' -)"
+          actual_names="$(retry gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort | paste -sd ' ' -)"
+          if [ "$actual_names" != "$expected_names" ]; then
+            echo "::error::Release ${RELEASE_TAG} carries [${actual_names}]; expected exactly [${expected_names}]."
             exit 1
           fi
-          echo "Verified ${uploaded} assets on ${RELEASE_TAG}."
+          echo "Verified ${#assets[@]} assets on ${RELEASE_TAG}."
 
           retry gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
 
