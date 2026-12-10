@@ -188,6 +188,18 @@ impl Profiles {
             .ok_or_else(|| "The saved device could not be found.".into())
     }
 
+    /// Credential ids any saved device still points at.
+    pub fn referenced_credentials(&self) -> Result<HashSet<Uuid>, String> {
+        Ok(Self::references(&self.read()?))
+    }
+
+    fn references(profiles: &[Profile]) -> HashSet<Uuid> {
+        profiles
+            .iter()
+            .filter_map(|profile| profile.fields.endpoint.credential_id)
+            .collect()
+    }
+
     fn read(&self) -> Result<Vec<Profile>, String> {
         match fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes)
@@ -522,10 +534,13 @@ fn move_entries(
 #[tauri::command]
 pub fn delete_profile_folders(
     store: tauri::State<'_, Profiles>,
+    vault: tauri::State<'_, crate::vault::Vault>,
     paths: Vec<String>,
     expected_ids: Vec<Uuid>,
 ) -> Result<Vec<Profile>, String> {
-    delete_folders(&store, paths, expected_ids)
+    let remaining = delete_folders(&store, paths, expected_ids)?;
+    vault.prune(&Profiles::references(&remaining))?;
+    Ok(remaining)
 }
 
 /// Deletes every profile inside any of `paths`, atomically. `expected_ids` must
@@ -576,6 +591,7 @@ fn delete_folders(
 #[tauri::command]
 pub fn save_profile(
     store: tauri::State<'_, Profiles>,
+    vault: tauri::State<'_, crate::vault::Vault>,
     id: Option<Uuid>,
     fields: ProfileFields,
 ) -> Result<Vec<Profile>, String> {
@@ -595,15 +611,21 @@ pub fn save_profile(
         });
     }
     store.write(&profiles)?;
+    vault.prune(&Profiles::references(&profiles))?;
     Ok(profiles)
 }
 
 #[tauri::command]
-pub fn delete_profile(store: tauri::State<'_, Profiles>, id: Uuid) -> Result<Vec<Profile>, String> {
+pub fn delete_profile(
+    store: tauri::State<'_, Profiles>,
+    vault: tauri::State<'_, crate::vault::Vault>,
+    id: Uuid,
+) -> Result<Vec<Profile>, String> {
     let _lock = store.lock.lock().map_err(|err| err.to_string())?;
     let mut profiles = store.read()?;
     profiles.retain(|profile| profile.id != id);
     store.write(&profiles)?;
+    vault.prune(&Profiles::references(&profiles))?;
     Ok(profiles)
 }
 
@@ -614,9 +636,10 @@ pub fn import_profiles(
     entries: Vec<ProfileFields>,
 ) -> Result<Vec<Profile>, String> {
     let credentials = vault.credential_ids()?.into_iter().collect();
-    store
-        .import_entries(entries, &credentials)
-        .map(|(profiles, _)| profiles)
+    let (profiles, _) = store.import_entries(entries, &credentials)?;
+    // Imported logins that no device ended up using never belong in the vault.
+    vault.prune(&Profiles::references(&profiles))?;
+    Ok(profiles)
 }
 
 #[cfg(test)]
