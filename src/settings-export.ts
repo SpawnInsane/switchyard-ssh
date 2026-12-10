@@ -1,8 +1,8 @@
 import type { ProfileFields, SshOptions } from "./desktop";
 
 /**
- * Reads a SecureCRT "Export Settings" file (an XML document rooted at
- * `<VanDyke>`) into Switchyard device profiles.
+ * Reads a settings export (an XML document with a `Sessions` folder) into
+ * Switchyard device profiles.
  *
  * Only connection identity is imported: session name, folder, transport, host,
  * user, port, description, identity file, and session jump hosts. Appearance
@@ -138,7 +138,7 @@ function value(node: XmlNode, ...names: string[]) {
 function description(node: XmlNode) {
   const block = node.children.find((entry) => entry.name === "array" && entry.attributes.name === "Description");
   if (!block) return value(node, "Description");
-  // Saved descriptions are single-line, so join SecureCRT's line array with a separator.
+  // Saved descriptions are single-line, so join the export's line array with a separator.
   return block.children.map((entry) => clean(content(entry))).filter(Boolean).join("; ");
 }
 
@@ -170,7 +170,7 @@ function clamp(value: string, limit: number) {
   return characters.length > limit ? characters.slice(0, limit).join("") : value;
 }
 
-/** Keep the deepest folders when a SecureCRT path is longer than the 60-character limit. */
+/** Keep the deepest folders when an export path is longer than the 60-character limit. */
 function folderPath(segments: string[]) {
   const parts = segments.map((segment) => clamp(clean(segment.replace(/\//g, "-")), 60)).filter(Boolean);
   let text = parts.join("/");
@@ -192,11 +192,10 @@ function isSession(node: XmlNode) {
   return value(node, "Is Session") === "1" || Boolean(value(node, "Hostname"));
 }
 
-export function parseSecureCrtExport(text: string): ProfileFields[] {
+export function parseSettingsExport(text: string): ProfileFields[] {
   const root = parseXml(text);
-  if (root.name !== "VanDyke") throw new Error("Choose a SecureCRT settings export (an XML file with a VanDyke root).");
   const sessionsRoot = root.children.find((entry) => entry.name === "key" && entry.attributes.name === "Sessions");
-  if (!sessionsRoot) throw new Error("This SecureCRT export has no Sessions folder.");
+  if (!sessionsRoot) throw new Error("Choose a settings export file: this XML document has no Sessions folder.");
 
   const sessions: ExportedSession[] = [];
   const walk = (node: XmlNode, folders: string[]) => {
@@ -258,7 +257,7 @@ export function parseSecureCrtExport(text: string): ProfileFields[] {
   }
 
   if (!devices.length) {
-    throw new Error("This SecureCRT export has no SSH, SFTP, Telnet, or Raw TCP sessions with a host name.");
+    throw new Error("This export has no SSH, SFTP, Telnet, or Raw TCP sessions with a host name.");
   }
   return devices.map(({ fields }) => {
     const options = fields.options;

@@ -1,5 +1,5 @@
 import type { DeviceTerminalPreferences, Endpoint, Profile, ProfileFields, SerialOptions, SessionKind, SshOptions, TerminalTheme } from "./desktop";
-import { parseSecureCrtExport } from "./securecrt";
+import { parseSettingsExport } from "./settings-export";
 
 export type Layout = "tabs" | "columns" | "rows";
 export type Theme = TerminalTheme;
@@ -221,7 +221,7 @@ export function buildDeviceBackup(profiles: readonly Profile[], redact = false):
 
 export function parseDevices(text: string, filename: string): ProfileFields[] {
   const content = text.replace(/^\uFEFF/, "");
-  if (filename.toLowerCase().endsWith(".xml")) return parseSecureCrtExport(content);
+  if (filename.toLowerCase().endsWith(".xml")) return parseSettingsExport(content);
   if (filename.toLowerCase().endsWith(".json")) {
     const backup: unknown = JSON.parse(content);
     if (typeof backup !== "object" || backup === null || !("devices" in backup)

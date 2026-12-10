@@ -1,5 +1,5 @@
 /**
- * Logon automation: SecureCRT-style expect/send steps plus an optional first
+ * Logon automation: expect/send steps plus an optional first
  * command. Runs in the frontend so it works for SSH, Telnet, Raw and Serial
  * sessions without touching the protocol layer.
  */

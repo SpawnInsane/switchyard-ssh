@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSecureCrtExport } from "./securecrt";
+import { parseSettingsExport } from "./settings-export";
 import { parseDevices } from "./workspace";
 
 const session = (name: string, fields: Record<string, string>, description: string[] = []) => `
@@ -17,8 +17,8 @@ const session = (name: string, fields: Record<string, string>, description: stri
       </key>`;
 
 const exportFile = (sessions: string) => `<?xml version="1.0" encoding="UTF-8"?>
-<!-- SecureCRT settings export -->
-<VanDyke version="3.0">
+<!-- Settings export -->
+<Config version="3.0">
   <string name="Product Version">Version 9.6.4 (x64 build 3695)</string>
   <key name="Security">
     <string name="Passphrase">03:secret</string>
@@ -33,11 +33,11 @@ ${session("edge", { Hostname: "edge.example.com", Username: "operator", Port: "2
     </key>
 ${sessions}
   </key>
-</VanDyke>`;
+</Config>`;
 
-describe("SecureCRT settings exports", () => {
+describe("settings exports", () => {
   it("imports nested folders, transports, ports and descriptions", () => {
-    const [router, console, edge] = parseSecureCrtExport(exportFile(""));
+    const [router, console, edge] = parseSettingsExport(exportFile(""));
     expect(router).toMatchObject({
       name: "router-01",
       group: "Lab/Core",
@@ -52,12 +52,12 @@ describe("SecureCRT settings exports", () => {
   });
 
   it("never carries password material into a profile", () => {
-    const [router] = parseSecureCrtExport(exportFile(""));
+    const [router] = parseSettingsExport(exportFile(""));
     expect(JSON.stringify(router)).not.toMatch(/Passphrase|secret|Password/);
   });
 
   it("skips template sessions, unsupported transports and hostless sessions", () => {
-    const devices = parseSecureCrtExport(exportFile(`
+    const devices = parseSettingsExport(exportFile(`
       <key name="Default">
         <dword name="Is Session">1</dword>
         <string name="Protocol Name">SSH2</string>
@@ -70,7 +70,7 @@ ${session("empty-host", { Hostname: "" })}`));
   });
 
   it("turns a session jump host into an OpenSSH hop", () => {
-    const devices = parseSecureCrtExport(exportFile(`
+    const devices = parseSettingsExport(exportFile(`
       <key name="Prod">
 ${session("web", { Hostname: "web.example.com", Username: "deploy", "Firewall Name": "Session:Lab/Core/router-01" })}
       </key>`));
@@ -81,7 +81,7 @@ ${session("web", { Hostname: "web.example.com", Username: "deploy", "Firewall Na
   });
 
   it("leaves unknown or named firewall references blank", () => {
-    const devices = parseSecureCrtExport(exportFile(`
+    const devices = parseSettingsExport(exportFile(`
       <key name="Prod">
 ${session("web", { Hostname: "web.example.com", "Firewall Name": "Session:Missing/session" })}
 ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" })}
@@ -93,16 +93,16 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
 
   it("keeps the deepest folders when a path exceeds 60 characters", () => {
     const long = ["Minnesota", "Currie", "Commercial", "PON", "OLT-01", "Very Long Site Name Here"];
-    const xml = `<?xml version="1.0"?><VanDyke version="3.0"><key name="Sessions">${long.reduce(
-      (open, folder) => `${open}<key name="${folder}">`, "")}${session("olt", { Hostname: "10.1.1.1" })}${"</key>".repeat(long.length)}</key></VanDyke>`;
-    const [device] = parseSecureCrtExport(xml);
+    const xml = `<?xml version="1.0"?><Config version="3.0"><key name="Sessions">${long.reduce(
+      (open, folder) => `${open}<key name="${folder}">`, "")}${session("olt", { Hostname: "10.1.1.1" })}${"</key>".repeat(long.length)}</key></Config>`;
+    const [device] = parseSettingsExport(xml);
     expect([...(device.group ?? "")].length).toBeLessThanOrEqual(60);
     expect(device.group?.endsWith("Very Long Site Name Here")).toBe(true);
   });
 
   it("decodes entities and reads identity file and forwarding settings", () => {
     const xml = `<?xml version="1.0"?>
-    <VanDyke version="3.0"><key name="Sessions">
+    <Config version="3.0"><key name="Sessions">
       <key name="R&amp;D &quot;lab&quot;">
         <dword name="Is Session">1</dword>
         <string name="Protocol Name">SSH2</string>
@@ -112,20 +112,20 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
         <dword name="Compression">1</dword>
         <dword name="Agent Forwarding">1</dword>
       </key>
-    </key></VanDyke>`;
-    const [device] = parseSecureCrtExport(xml);
+    </key></Config>`;
+    const [device] = parseSettingsExport(xml);
     expect(device.name).toBe("R&D \"lab\"");
     expect(device.options).toMatchObject({ identityFile: "~/id_ed25519", compression: true, forwardAgent: true });
   });
 
-  it("rejects files that are not SecureCRT exports", () => {
-    expect(() => parseSecureCrtExport(`<?xml version="1.0"?><config/>`)).toThrow(/SecureCRT/);
-    expect(() => parseSecureCrtExport(`<VanDyke version="3.0"><key name="Sessions"><key name="x"></key></VanDyke>`)).toThrow(/unclosed|mismatched/i);
-    expect(() => parseSecureCrtExport(`<VanDyke version="3.0"><key name="Sessions"></key></VanDyke>`)).toThrow(/no SSH/);
+  it("rejects files that are not settings exports", () => {
+    expect(() => parseSettingsExport(`<?xml version="1.0"?><config/>`)).toThrow(/settings export/);
+    expect(() => parseSettingsExport(`<Config version="3.0"><key name="Sessions"><key name="x"></key></Config>`)).toThrow(/unclosed|mismatched/i);
+    expect(() => parseSettingsExport(`<Config version="3.0"><key name="Sessions"></key></Config>`)).toThrow(/no SSH/);
   });
 
   it("reads exports that store values in attributes and ignores empty folders", () => {
-    const xml = `<?xml version="1.0"?><VanDyke version="3.0"><key name="Sessions">
+    const xml = `<?xml version="1.0"?><Config version="3.0"><key name="Sessions">
       <key name="Empty" />
       <key name="Edge">
         <dword name="Is Session" value="1"/>
@@ -133,8 +133,8 @@ ${session("db", { Hostname: "db.example.com", "Firewall Name": "Corporate VPN" }
         <string name="Hostname" value="edge.example.com"/>
         <dword name="[SSH2] Port" value="2222"/>
       </key>
-    </key></VanDyke>`;
-    expect(parseSecureCrtExport(xml)).toEqual([expect.objectContaining({ host: "edge.example.com", port: 2222, protocol: "ssh" })]);
+    </key></Config>`;
+    expect(parseSettingsExport(xml)).toEqual([expect.objectContaining({ host: "edge.example.com", port: 2222, protocol: "ssh" })]);
   });
 
   it("is reached through the device import dispatcher", () => {

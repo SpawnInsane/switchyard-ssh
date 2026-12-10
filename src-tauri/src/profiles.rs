@@ -65,7 +65,7 @@ impl ProfileFields {
     }
 }
 
-/// Name/folder filters for batch export, mirroring SecureCRT's INCLUDE/EXCLUDE.
+/// Name/folder filters for batch export, mirroring the include/exclude filters of a terminal client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFilter {
     pub include: Vec<String>,

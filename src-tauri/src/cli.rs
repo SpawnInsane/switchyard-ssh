@@ -2,7 +2,7 @@
 //!
 //! GUI launch with no arguments is unchanged; `--import`, `--export` and
 //! `--list-sessions` operate on the same `profiles.json` the app uses, which
-//! makes configuration migration scriptable (SecureCRT `/IMPORT`, `/EXPORT`).
+//! makes configuration migration scriptable (export and import commands).
 
 use crate::profiles::{Profiles, SessionFilter};
 use std::{
