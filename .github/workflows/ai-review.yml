@@ -1,9 +1,16 @@
 name: AI review
 
-# Runs from the base branch (pre-release), not the pull request's merge commit, so
-# the workflow and the script it runs are the protected branch's version and cannot
-# be altered by the promotion it reviews. The pull request's title, body, and diff
+# GitHub resolves a pull_request_target trigger against the default branch (main),
+# never the pull request's merge commit, so the workflow file that runs and the
+# commit it checks out are trusted code a promotion cannot alter. The checkout
+# below pins the protected base branch, so the review script that runs is
+# pre-release's copy rather than main's. The pull request's title, body, and diff
 # are treated as data; no code from the head branch is checked out or executed.
+#
+# Because the trigger is read from the default branch, this file must exist on
+# main for the check to report at all: changing it on develop or pre-release only
+# leaves the required "AI review" check with nothing to run, and every promotion
+# stays blocked until main carries it.
 on:
   pull_request_target:
     branches:
