@@ -231,25 +231,53 @@ jobs:
           fi
           assets+=(latest.json)
 
-          # A published release, or a draft built from a different commit, would
-          # be republished with the wrong content, so fail instead of guessing.
-          draft_at_target() {
-            local info
-            info="$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish \
-              --jq '"\(.isDraft) \(.targetCommitish)"' 2>/dev/null)" || return 1
-            [ "${info%% *}" = "true" ] && [ "${info#* }" = "$TARGET_COMMIT" ]
+          RELEASE_STATE=""
+          # 0 = state known (in RELEASE_STATE), 1 = no release for the tag,
+          # 2 = state could not be read. Only a definite 404 counts as absent; a
+          # transient error is retried instead of being mistaken for "no release".
+          release_state() {
+            local out attempt=1 delay=15
+            while true; do
+              if out="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" 2>&1)"; then
+                RELEASE_STATE="$(printf '%s' "$out" \
+                  | jq -r '"\(if .draft then "draft" else "published" end) \(.target_commitish)"')"
+                return 0
+              fi
+              case "$out" in
+                *"HTTP 404"*) return 1 ;;
+              esac
+              if [ "$attempt" -ge 5 ]; then
+                echo "::error::Could not read the state of ${RELEASE_TAG}: ${out}" >&2
+                return 2
+              fi
+              echo "Reading ${RELEASE_TAG} failed (attempt ${attempt}/5); retrying in ${delay}s." >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+              delay=$((delay * 2))
+            done
           }
 
-          # A draft left at this commit by an earlier attempt is discarded and
-          # recreated, so the published release carries this run's title, notes
-          # and assets rather than a previous attempt's leftovers.
-          if draft_at_target; then
-            echo "Discarding the draft release ${RELEASE_TAG} left by an earlier attempt."
-            retry gh release delete "$RELEASE_TAG" --yes
-          elif gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "::error::Release ${RELEASE_TAG} already exists but is not a draft for ${TARGET_COMMIT}. Delete it and re-run."
-            exit 1
-          fi
+          rc=0
+          release_state || rc=$?
+          case "$rc" in
+            0)
+              # A draft left at this commit by an earlier attempt is discarded and
+              # recreated, so the published release carries this run's title, notes
+              # and assets rather than a previous attempt's leftovers.
+              if [ "$RELEASE_STATE" = "draft ${TARGET_COMMIT}" ]; then
+                echo "Discarding the draft release ${RELEASE_TAG} left by an earlier attempt."
+                retry gh release delete "$RELEASE_TAG" --yes
+                # Drop the tag too, so the create below makes one at TARGET_COMMIT
+                # instead of attaching to a tag a previous attempt left behind.
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" >/dev/null 2>&1 || true
+              else
+                echo "::error::Release ${RELEASE_TAG} already exists (${RELEASE_STATE}); this run needs no release, or a draft for ${TARGET_COMMIT}. Delete it and re-run."
+                exit 1
+              fi
+              ;;
+            1) : ;;
+            *) exit 1 ;;
+          esac
 
           # A retried create can land even when its response is lost, so treat
           # "a draft for this commit exists now" as success.
@@ -262,11 +290,21 @@ jobs:
             --prerelease \
             --latest=false \
             --target "$TARGET_COMMIT" || {
-            draft_at_target || exit 1
+            release_state && [ "$RELEASE_STATE" = "draft ${TARGET_COMMIT}" ] || exit 1
             echo "Release ${RELEASE_TAG} exists despite the failed create; continuing."
           }
 
           retry gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+
+          # Publish only when every staged asset actually landed, so a partially
+          # uploaded release never becomes the one clients update from.
+          expected="${#assets[@]}"
+          uploaded="$(retry gh release view "$RELEASE_TAG" --json assets --jq '.assets | length')"
+          if [ "$uploaded" != "$expected" ]; then
+            echo "::error::Release ${RELEASE_TAG} has ${uploaded} assets; expected ${expected}."
+            exit 1
+          fi
+          echo "Verified ${uploaded} assets on ${RELEASE_TAG}."
 
           retry gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
 
