@@ -13,7 +13,7 @@ base64 = "0.23"
 blowfish = { version = "0.10", features = ["bcrypt"] }
 cbc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+keyring = "4.1"
 portable-pty = "0.9"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
