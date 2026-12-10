@@ -261,48 +261,58 @@ jobs:
           release_state || rc=$?
           case "$rc" in
             0)
-              # A draft left at this commit by an earlier attempt is discarded and
-              # recreated, so the published release carries this run's title, notes
-              # and assets rather than a previous attempt's leftovers.
-              if [ "$RELEASE_STATE" = "draft ${TARGET_COMMIT}" ]; then
-                echo "Discarding the draft release ${RELEASE_TAG} left by an earlier attempt."
-                retry gh release delete "$RELEASE_TAG" --yes
-                # A tag left at another commit would make the recreated release
-                # point somewhere other than TARGET_COMMIT, so read it and move
-                # it if needed. A swallowed delete would fail open here, and a
-                # transient read error must not be mistaken for "no tag".
-                tag_sha=""
-                for attempt in 1 2 3 4 5; do
-                  if out="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1)"; then
-                    tag_sha="$(printf '%s' "$out" | jq -r '.object.sha')"
-                    break
+              case "$RELEASE_STATE" in
+                "published "*)
+                  # Never replace a published release; that is a real conflict.
+                  echo "::error::Release ${RELEASE_TAG} is already published (${RELEASE_STATE}); delete it and re-run."
+                  exit 1
+                  ;;
+                "draft "*)
+                  # Discard any leftover draft — at this commit or an earlier one —
+                  # and recreate it, so a re-run after a new commit self-heals
+                  # instead of needing a manual delete.
+                  echo "Discarding the leftover draft release ${RELEASE_TAG} (${RELEASE_STATE})."
+                  retry gh release delete "$RELEASE_TAG" --yes
+                  # The tag outlives a deleted draft and may point at another
+                  # commit; move it to TARGET_COMMIT so the recreated release and
+                  # its asset URLs land on the commit being released. A transient
+                  # read error must not be mistaken for "no tag".
+                  tag_sha=""
+                  for attempt in 1 2 3 4 5; do
+                    if out="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" 2>&1)"; then
+                      tag_sha="$(printf '%s' "$out" | jq -r '.object.sha')"
+                      break
+                    fi
+                    case "$out" in
+                      *"HTTP 404"*) break ;;
+                    esac
+                    if [ "$attempt" -ge 5 ]; then
+                      echo "::error::Could not read tag ${RELEASE_TAG}: ${out}"
+                      exit 1
+                    fi
+                    sleep "$((10 * attempt))"
+                  done
+                  if [ -n "$tag_sha" ] && [ "$tag_sha" != "$TARGET_COMMIT" ]; then
+                    echo "Tag ${RELEASE_TAG} points at ${tag_sha}; moving it to ${TARGET_COMMIT}."
+                    retry gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" \
+                      -f sha="$TARGET_COMMIT" -F force=true >/dev/null \
+                      || { echo "::error::Could not move tag ${RELEASE_TAG} to ${TARGET_COMMIT} after retries."; exit 1; }
                   fi
-                  case "$out" in
-                    *"HTTP 404"*) break ;;
-                  esac
-                  if [ "$attempt" -ge 5 ]; then
-                    echo "::error::Could not read tag ${RELEASE_TAG}: ${out}"
-                    exit 1
-                  fi
-                  sleep "$((10 * attempt))"
-                done
-                if [ -n "$tag_sha" ] && [ "$tag_sha" != "$TARGET_COMMIT" ]; then
-                  echo "Tag ${RELEASE_TAG} points at ${tag_sha}; moving it to ${TARGET_COMMIT}."
-                  retry gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/${RELEASE_TAG}" \
-                    -f sha="$TARGET_COMMIT" -F force=true >/dev/null
-                fi
-              else
-                echo "::error::Release ${RELEASE_TAG} already exists (${RELEASE_STATE}); this run needs no release, or a draft for ${TARGET_COMMIT}. Delete it and re-run."
-                exit 1
-              fi
+                  ;;
+                *)
+                  echo "::error::Unrecognized release state for ${RELEASE_TAG} (${RELEASE_STATE}); delete it and re-run."
+                  exit 1
+                  ;;
+              esac
               ;;
             1) : ;;
             *) exit 1 ;;
           esac
 
           # A retried create can land even when its response is lost, so treat
-          # "a draft for this commit exists now" as success.
-          retry gh release create "$RELEASE_TAG" \
+          # "a draft for this commit exists now" as success. Any other outcome is
+          # reported with the release state so a real failure is not misread.
+          if ! retry gh release create "$RELEASE_TAG" \
             --draft \
             --title "$RELEASE_NAME" \
             --notes "$(cat body.md)" \
@@ -310,20 +320,31 @@ jobs:
             --notes-start-tag "$PREVIOUS_TAG" \
             --prerelease \
             --latest=false \
-            --target "$TARGET_COMMIT" || {
-            release_state && [ "$RELEASE_STATE" = "draft ${TARGET_COMMIT}" ] || exit 1
-            echo "Release ${RELEASE_TAG} exists despite the failed create; continuing."
-          }
+            --target "$TARGET_COMMIT"; then
+            create_rc=0
+            release_state || create_rc=$?
+            if [ "$create_rc" -eq 0 ] && [ "$RELEASE_STATE" = "draft ${TARGET_COMMIT}" ]; then
+              echo "Release ${RELEASE_TAG} exists despite the failed create (draft at ${TARGET_COMMIT}); continuing."
+            else
+              echo "::error::Could not create ${RELEASE_TAG}: no draft at ${TARGET_COMMIT} exists (state: ${RELEASE_STATE:-unread}, rc=${create_rc})."
+              exit 1
+            fi
+          fi
 
           retry gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
 
           # Publish only when the release carries exactly the staged assets, so a
           # partial upload — or a stale name from an earlier attempt — never
-          # becomes the set clients update from.
-          expected_names="$(printf '%s\n' "${assets[@]}" | sed 's|.*/||' | sort | paste -sd ' ' -)"
-          actual_names="$(retry gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | sort | paste -sd ' ' -)"
-          if [ "$actual_names" != "$expected_names" ]; then
-            echo "::error::Release ${RELEASE_TAG} carries [${actual_names}]; expected exactly [${expected_names}]."
+          # becomes the set clients update from. GitHub rewrites asset names on
+          # upload (spaces become dots), so normalize both sides the same way and
+          # compare counts as well as names.
+          normalize_asset() { sed 's/[^A-Za-z0-9._-]\+/./g'; }
+          expected_names="$(printf '%s\n' "${assets[@]}" | sed 's|.*/||' | normalize_asset | sort | paste -sd ' ' -)"
+          actual_json="$(retry gh release view "$RELEASE_TAG" --json assets)"
+          actual_names="$(printf '%s' "$actual_json" | jq -r '.assets[].name' | normalize_asset | sort | paste -sd ' ' -)"
+          actual_count="$(printf '%s' "$actual_json" | jq -r '.assets | length')"
+          if [ "$actual_names" != "$expected_names" ] || [ "$actual_count" -ne "${#assets[@]}" ]; then
+            echo "::error::Release ${RELEASE_TAG} carries ${actual_count} asset(s) [${actual_names}]; expected ${#assets[@]} exactly [${expected_names}]."
             exit 1
           fi
           echo "Verified ${#assets[@]} assets on ${RELEASE_TAG}."
