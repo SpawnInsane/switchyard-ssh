@@ -84,6 +84,10 @@ Open **Tools → Credential vault**, then select a saved login in the device edi
 
 Saved passwords require a direct SSH or SFTP connection and an OpenSSH client with `SSH_ASKPASS` support. On first connection, compare the fingerprint in the host key dialog with a trusted source before selecting **Trust host key**. OpenSSH records the accepted key and continues the connection with the saved password. Use **Connect manually** or **Quick connect** for jump hosts, keyboard-interactive authentication, or MFA.
 
+## Legacy host keys
+
+Some older network devices present only an RSA host key signed with SHA-1 (`ssh-rsa`). Switchyard tries the modern host-key algorithms first and, only when the device offers nothing newer, retries once offering `ssh-rsa` so the connection can still be made; the host key fingerprint is still verified before any password is sent. Devices that present only DSA (`ssh-dss`) keys cannot be reached, because current OpenSSH no longer supports DSA.
+
 ## Repository releases
 
 Changes flow through three branches:
