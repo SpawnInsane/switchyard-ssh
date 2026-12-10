@@ -10,3 +10,4 @@
 - Importing a settings export now brings your saved logins with it: each saved credential becomes a vault login, and every session is tied to the login it used.
 - If the export is protected by a configuration passphrase, the import asks for it once and shows which logins it unlocks; skip it to import the sessions without those passwords.
 - Re-importing the same export updates the logins in place instead of duplicating them.
+- The repository now publishes a code of conduct, contribution guidelines, and a pull request template, so every contribution follows the same review, branch, and release-note requirements.
