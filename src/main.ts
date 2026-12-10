@@ -13,6 +13,7 @@ import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { bindCredentialVault } from "./credential-vault";
 import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
+import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 import { createHighlighter, type Highlighter } from "./highlight";
 import { bindKeywordEditor, keywords } from "./keyword-highlighting";
@@ -21,6 +22,7 @@ import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
 import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
 import versionInfo from "./version.json";
+import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
 import { defaultLogSettings } from "./desktop";
 import type { LogSettings } from "./desktop";
@@ -81,6 +83,7 @@ interface Session extends SessionDescriptor {
   id: string | null;
   removed: boolean;
   inputQueue: Promise<void>;
+  pendingInput: Uint8Array[];
   logging: boolean;
   logPath: string | null;
   logPending: boolean;
@@ -632,8 +635,17 @@ function fitTerminals(focus = false) {
 }
 
 function queueInput(session: Session, bytes: Uint8Array) {
+  if (session.removed) return;
+  if (!session.id) {
+    // The PTY can ask the terminal questions before the backend returns the
+    // session id — for example ConPTY's startup cursor-position query
+    // (`ESC [ 6 n`). Hold the reply so it is delivered once the session opens;
+    // dropping it stalls the PTY and it never prints anything.
+    if (session.state === "starting") session.pendingInput.push(bytes);
+    return;
+  }
+  if (session.state !== "open") return;
   const id = session.id;
-  if (!id || session.state !== "open") return;
   session.inputQueue = session.inputQueue.then(async () => {
     for (let offset = 0; offset < bytes.length && session.state === "open"; offset += 8192) {
       await desktop.writeSession(id, bytes.subarray(offset, offset + 8192));
@@ -688,7 +700,84 @@ async function beginLogging(session: Session) {
   }
 }
 
+function promptUsername(host: string, canRemember: boolean): Promise<{ username: string; remember: boolean } | null> {
+  const dialog = element<HTMLDialogElement>("username-prompt");
+  const form = element<HTMLFormElement>("username-prompt-form");
+  const input = element<HTMLInputElement>("username-prompt-value");
+  const hint = element("username-prompt-hint");
+  const error = element("username-prompt-error");
+  const rememberField = element("username-prompt-remember-field");
+  const remember = element<HTMLInputElement>("username-prompt-remember");
+  hint.textContent = `Enter the SSH username for ${host}. OpenSSH would otherwise try this computer's account.`;
+  input.value = "";
+  error.hidden = true;
+  remember.checked = false;
+  rememberField.hidden = !canRemember;
+  return new Promise((resolve) => {
+    const finish = (value: { username: string; remember: boolean } | null) => {
+      form.removeEventListener("submit", submit);
+      dialog.removeEventListener("close", dismissed);
+      if (dialog.open) dialog.close();
+      resolve(value);
+    };
+    const submit = (event: Event) => {
+      event.preventDefault();
+      const value = input.value.trim();
+      if (!value) {
+        error.textContent = "Enter a username.";
+        error.hidden = false;
+        input.focus();
+        return;
+      }
+      if (!/^[A-Za-z0-9_.@][A-Za-z0-9_.@-]{0,127}$/.test(value)) {
+        error.textContent = "Use letters, digits, and _ . @ - only, not starting with a dash (up to 128).";
+        error.hidden = false;
+        input.focus();
+        return;
+      }
+      finish({ username: value, remember: canRemember && remember.checked });
+    };
+    const dismissed = () => finish(null);
+    form.addEventListener("submit", submit);
+    dialog.addEventListener("close", dismissed);
+    dialog.showModal();
+    input.focus();
+  });
+}
+
+/// Saves a username to a device so future connections skip the prompt.
+function rememberUsername(profile: Profile, username: string): Promise<void> {
+  const { id, ...fields } = profile;
+  return desktop.saveProfile(id, { ...fields, username }).then((saved) => {
+    setProfiles(saved);
+    renderDevices();
+  }).catch((error: unknown) => {
+    message(`Could not save the username: ${errorMessage(error)}`);
+  });
+}
+
 function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind = "ssh", serial: SerialOptions | null = null, useVault = true) {
+  if (endpoint && "id" in endpoint && typeof endpoint.id === "string" && !endpoint.username.trim()) {
+    const id = endpoint.id;
+    const current = profiles.find((profile) => profile.id === id);
+    if (current?.username) endpoint = { ...endpoint, username: current.username };
+  }
+  const usingVault = useVault && Boolean(endpoint?.credentialId);
+  if (endpoint && !usingVault && (kind === "ssh" || kind === "sftp") && !endpoint.username.trim()) {
+    const device =
+      "id" in endpoint && typeof endpoint.id === "string" ? (endpoint as unknown as Profile) : null;
+    void promptUsername(endpoint.host, device !== null).then((choice) => {
+      if (!choice) return;
+      const connect = () =>
+        openSession({ ...endpoint, username: choice.username }, name, kind, serial, useVault);
+      if (device && choice.remember) {
+        void rememberUsername(device, choice.username).then(connect);
+      } else {
+        connect();
+      }
+    });
+    return;
+  }
   const { columns, rows } = endpoint?.terminal ?? {};
   const terminal = new Terminal({
     ...terminalOptions(endpoint),
@@ -715,7 +804,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   panes.append(pane);
   const session: Session = {
     endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
-    id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
+    id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
@@ -787,6 +876,11 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     session.state = "open";
     session.detail = kind === "local" ? "Local shell open" : `${sessionKinds[kind]} session open`;
     renderSessions();
+    if (session.pendingInput.length) {
+      const queued = session.pendingInput;
+      session.pendingInput = [];
+      for (const chunk of queued) queueInput(session, chunk);
+    }
     void desktop.resizeSession(id, terminalSize(session)).catch((error: unknown) => {
       if (session.state === "open" && !session.removed) {
         session.detail = errorMessage(error);
@@ -806,6 +900,7 @@ function endSession(session: Session, detail: string) {
   if (session.state === "ended") return;
   session.state = "ended";
   session.id = null;
+  session.pendingInput = [];
   session.logging = false;
   session.logonRunner?.cancel();
   session.logonRunner = null;
@@ -1369,18 +1464,101 @@ element("export-devices").addEventListener("click", () => {
 
 const importFile = element<HTMLInputElement>("import-file");
 element("import-devices").addEventListener("click", () => importFile.click());
+
+/**
+ * Settings exports encrypt saved passwords with the export's configuration passphrase
+ * (usually none). Ask for it only when the import could not read a password.
+ */
+function askExportPassphrase(locked: number, wrong: boolean): Promise<string | null> {
+  const passphraseDialog = element<HTMLDialogElement>("export-passphrase");
+  const passphraseForm = element<HTMLFormElement>("export-passphrase-form");
+  const input = element<HTMLInputElement>("export-passphrase-value");
+  const error = element("export-passphrase-error");
+  const skip = element<HTMLButtonElement>("skip-export-passphrase");
+  element("export-passphrase-hint").textContent = wrong
+    ? `${locked} ${locked === 1 ? "login is" : "logins are"} still locked. Check the passphrase, or skip to import the devices without ${locked === 1 ? "that password" : "those passwords"}.`
+    : `${locked} saved ${locked === 1 ? "login needs" : "logins need"} the configuration passphrase this export was protected with. Skip to import the devices without ${locked === 1 ? "that password" : "those passwords"}.`;
+  error.hidden = true;
+  input.value = "";
+  passphraseDialog.showModal();
+  input.focus();
+  return new Promise((resolve) => {
+    const finish = (value: string | null) => {
+      passphraseForm.removeEventListener("submit", submit);
+      skip.removeEventListener("click", cancel);
+      passphraseDialog.removeEventListener("cancel", dismiss);
+      input.value = "";
+      if (passphraseDialog.open) passphraseDialog.close();
+      resolve(value);
+    };
+    const submit = (event: SubmitEvent) => {
+      event.preventDefault();
+      const value = input.value;
+      if (!value) {
+        error.textContent = "Enter the export's configuration passphrase, or skip the logins.";
+        error.hidden = false;
+        return;
+      }
+      finish(value);
+    };
+    const cancel = () => finish(null);
+    const dismiss = (event: Event) => {
+      event.preventDefault();
+      finish(null);
+    };
+    passphraseForm.addEventListener("submit", submit);
+    skip.addEventListener("click", cancel);
+    passphraseDialog.addEventListener("cancel", dismiss);
+  });
+}
+
+async function collectLoginIds(logins: SettingsLogin[]): Promise<(string | null)[]> {
+  const ids: (string | null)[] = logins.map(() => null);
+  // Only logins that carry a password can be stored; retry just the ones the
+  // passphrase could not unlock so an earlier success is never re-decrypted.
+  let pending = logins.flatMap((login, index) => (login.secret ? [index] : []));
+  let passphrase = "";
+  let wrong = false;
+  while (pending.length) {
+    const result = await desktop.importSettingsLogins(passphrase, pending.map((index) => logins[index]));
+    pending.forEach((index, slot) => {
+      ids[index] = result.ids[slot] ?? null;
+    });
+    if (!result.locked) break;
+    const entered = await askExportPassphrase(result.locked, wrong);
+    if (entered === null) break;
+    passphrase = entered;
+    wrong = true;
+    pending = pending.filter((index) => ids[index] === null);
+  }
+  return ids;
+}
+
 importFile.addEventListener("change", async () => {
   const file = importFile.files?.[0];
   importFile.value = "";
   if (!file) return;
   try {
     if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
-    const entries = parseDevices(await file.text(), file.name);
+    const { devices, logins, bindings } = parseDevices(await file.text(), file.name);
+    const ids = await collectLoginIds(logins);
+    const slots = new Map(logins.map((login, index) => [login.key, ids[index] ?? null]));
+    devices.forEach((device, index) => {
+      const key = bindings[index];
+      if (!key) return;
+      const id = slots.get(key) ?? null;
+      if (id) device.credentialId = id;
+    });
     const before = profiles.length;
-    setProfiles(await desktop.importProfiles(entries));
+    setProfiles(await desktop.importProfiles(devices));
     renderDevices();
     const added = profiles.length - before;
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}.`);
+    const imported = logins.filter((_login, index) => Boolean(ids[index])).length;
+    const left = logins.length - imported;
+    const suffix = logins.length
+      ? ` and ${imported} ${imported === 1 ? "login" : "logins"}${left ? ` (${left} password${left === 1 ? "" : "s"} left out)` : ""}.`
+      : ".";
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}`);
   } catch (error) {
     message(`Import failed. ${errorMessage(error)}`);
   }
@@ -1408,6 +1586,20 @@ appVersionNote.hidden = true;
 element("app-version-value").textContent = appVersion;
 element("update-current").textContent = `Installed version ${appVersion}.`;
 appVersionButton.title = `Switchyard SSH ${appVersion} — check for updates`;
+
+// ---- Feedback forms -----------------------------------------------------
+function openFeedbackForm(kind: FeedbackKind) {
+  const url = buildIssueUrl(kind, { version: appVersion, platform: detectPlatform(navigator.userAgent) });
+  if (!desktop.isDesktop()) {
+    window.open(url, "_blank", "noopener,noreferrer");
+    return;
+  }
+  void desktop.openIssuePage(url).catch((error) => message(errorMessage(error)));
+}
+
+element("report-bug").addEventListener("click", () => openFeedbackForm("bug"));
+element("request-feature").addEventListener("click", () => openFeedbackForm("feature"));
+
 updateAuto.checked = updatePreferences.auto;
 updatePrereleases.checked = updatePreferences.prereleases;
 
@@ -1736,7 +1928,7 @@ const savedSessions = bindSavedSessions({
   refresh: async () => { await refreshDevices(); },
   renameFolder: async (from, to) => setProfiles(await desktop.renameProfileFolder(from, to)),
   moveEntries: async (folders, ids, destination) => setProfiles(await desktop.moveProfileEntries(folders, ids, destination)),
-  deleteFolder: async (path, ids) => setProfiles(await desktop.deleteProfileFolder(path, ids)),
+  deleteFolders: async (folders, ids) => setProfiles(await desktop.deleteProfileFolders(folders, ids)),
   addDevice: (group) => showDialog("device", null, group),
   connect: connectProfiles,
   editProfiles: (targets) => {

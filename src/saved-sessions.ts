@@ -1,6 +1,6 @@
 import { bindContextMenu, openContextMenu, type ContextAction } from "./context-menu";
 import {
-  deviceFolders, devicesIn, folderPath, folderPaths, orderedEntries, withinFolder,
+  deviceFolders, devicesIn, folderPath, folderPaths, orderedEntries, outermostFolders, withinFolder,
   type DeviceFolder, type DeviceLibraryState,
 } from "./device-library";
 import type { Profile } from "./desktop";
@@ -12,7 +12,7 @@ interface SavedSessionActions {
   refresh(): Promise<void>;
   renameFolder(from: string, to: string): Promise<void>;
   moveEntries(folders: string[], ids: string[], destination: string): Promise<void>;
-  deleteFolder(path: string, ids: string[]): Promise<void>;
+  deleteFolders(folders: string[], ids: string[]): Promise<void>;
   addDevice(group: string): void;
   connect(profiles: Profile[], kind?: "ssh" | "sftp"): void;
   editProfiles(profiles: Profile[]): void;
@@ -60,7 +60,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   let moving = false;
   let movingSelection: SessionEntry[] = [];
   let cutPath = "";
-  let deletion: { path: string; ids: string[] } | null = null;
+  let deletion: { folders: string[]; ids: string[] } | null = null;
   const entries = new Map<string, SessionEntry>();
   const selection = new Set<string>();
   let anchor: string | null = null;
@@ -458,6 +458,10 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     const profiles = actions.list().filter(({ id, group }) =>
       ids.has(id) || paths.some((path) => withinFolder(folderPath(group).join("/"), path)));
     const single = items.length === 1;
+    const selectedFolders = outermostFolders(paths);
+    const deleteFoldersLabel = selectedFolders.length > 1
+      ? `Delete ${selectedFolders.length} folders…`
+      : "Delete folder…";
     const groups: ContextAction[][] = [
       [
         { label: profiles.length > 1 ? `Connect ${profiles.length} sessions` : "Connect", disabled: !profiles.length, run: () => actions.connect(profiles) },
@@ -482,7 +486,11 @@ export function bindSavedSessions(actions: SavedSessionActions) {
         } },
         ...pasteAction(path),
         { label: collapsed.has(path) ? "Expand folder" : "Collapse folder", disabled: Boolean(search.value.trim()), run: () => toggleFolderEntry(path) },
-        { label: "Delete folder…", run: () => confirmFolderDeletion(path) },
+        { label: deleteFoldersLabel, run: () => confirmFolderDeletion(selectedFolders) },
+      ]);
+    } else if (selectedFolders.length) {
+      groups.push([
+        { label: deleteFoldersLabel, run: () => confirmFolderDeletion(selectedFolders) },
       ]);
     }
     if (profile && single) groups.push([{ label: "Remove saved session…", run: () => actions.removeProfile(profile) }]);
@@ -511,7 +519,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     get("device-folder-title").textContent = movingSelection.length ? "Move selection" : moving ? `Move ${current}` : current ? "Rename folder" : "New folder";
     save.textContent = movingSelection.length ? "Move" : moving ? "Move folder" : "Save folder";
     if (moving) {
-      destination.replaceChildren(new Option("Session Manager (top level)", ""));
+      destination.replaceChildren(new Option("Device Manager (top level)", ""));
       function addDestinations(folder: DeviceFolder) {
         for (const child of folder.folders.values()) {
           if ((current && withinFolder(child.path, current)) || movingSelection.some(({ path }) => path && withinFolder(child.path, path))) continue;
@@ -557,7 +565,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
 
   function rootMenu(event: MouseEvent | KeyboardEvent, trigger: HTMLElement) {
     if ((event.target as HTMLElement).closest(".device, .device-folder-header")) return;
-    openContextMenu(event, trigger, "Session Manager", [
+    openContextMenu(event, trigger, "Device Manager", [
       [
         { label: "New session", run: () => actions.addDevice("") },
         { label: "New folder", run: () => openForm("") },
@@ -594,14 +602,22 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   expandAll.addEventListener("click", () => setAllFolders(true));
   collapseAll.addEventListener("click", () => setAllFolders(false));
   get("add-device-folder").addEventListener("click", () => openForm(""));
-  function confirmFolderDeletion(path: string) {
-    const folder = findFolder(path);
-    if (!folder || !path) return;
-    const ids = devicesIn(folder).map(({ id }) => id);
-    deletion = { path, ids };
+  function confirmFolderDeletion(paths: string[]) {
+    const targets = outermostFolders(paths)
+      .map((path) => ({ path, folder: findFolder(path) }))
+      .filter((target): target is { path: string; folder: DeviceFolder } =>
+        Boolean(target.path) && Boolean(target.folder));
+    if (!targets.length) return;
+    const folders = targets.map(({ path }) => path);
+    const ids = [...new Set(targets.flatMap(({ folder }) => devicesIn(folder).map(({ id }) => id)))];
+    deletion = { folders, ids };
     const count = ids.length;
-    const contents = count ? ` and its ${count} saved ${count === 1 ? "device" : "devices"}` : "";
-    get("delete-folder-description").textContent = `Delete “${path}”, including any subfolders${contents}?`;
+    const devices = count === 1 ? "1 saved device" : `${count} saved devices`;
+    get("delete-folder-description").textContent = folders.length === 1
+      ? `Delete “${folders[0]}”, including any subfolders${count ? ` and its ${devices}` : ""}?`
+      : `Delete ${folders.length} folders, including any subfolders${count ? ` and their ${devices}` : ""}?`;
+    get("delete-folder-title").textContent = folders.length === 1 ? "Delete folder" : `Delete ${folders.length} folders`;
+    confirmDelete.textContent = folders.length === 1 ? "Delete folder" : `Delete ${folders.length} folders`;
     showError(deleteError);
     deleteDialog.showModal();
   }
@@ -613,12 +629,12 @@ export function bindSavedSessions(actions: SavedSessionActions) {
   });
   confirmDelete.addEventListener("click", async () => {
     if (!deletion || confirmDelete.disabled) return;
-    const { path, ids } = deletion;
+    const { folders, ids } = deletion;
     confirmDelete.disabled = true;
     showError(deleteError);
     try {
-      await actions.deleteFolder(path, ids);
-      const kept = (entry: string) => !withinFolder(entry, path);
+      await actions.deleteFolders(folders, ids);
+      const kept = (entry: string) => !folders.some((folder) => withinFolder(entry, folder));
       state.folders = state.folders.filter(kept);
       for (const key of selection) {
         const removedFolder = key.startsWith("folder:") && !kept(key.slice(7));
@@ -626,7 +642,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
         if (removedFolder || removedDevice) selection.delete(key);
       }
       if (anchor && !selection.has(anchor)) anchor = null;
-      rememberFolder(parentOf(path));
+      for (const folder of folders) rememberFolder(parentOf(folder));
       for (const entry of collapsed) if (!kept(entry)) collapsed.delete(entry);
       for (const [key, entries] of Object.entries(state.order)) {
         if (!kept(key.slice(1))) delete state.order[key];

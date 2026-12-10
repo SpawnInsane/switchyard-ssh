@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { deviceFolders, folderPaths, orderedEntries } from "./device-library";
+import { deviceFolders, folderPaths, orderedEntries, outermostFolders } from "./device-library";
 import type { Profile } from "./desktop";
 import { clampWidth, parseLayout, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "./sidebar-layout";
 
-describe("session manager width", () => {
+describe("device manager width", () => {
   it("keeps the width between the minimum and the maximum", () => {
     expect(clampWidth(10, 1920)).toBe(SIDEBAR_MIN_WIDTH);
     expect(clampWidth(9999, 1920)).toBe(SIDEBAR_MAX_WIDTH);
@@ -22,7 +22,7 @@ describe("session manager width", () => {
   });
 });
 
-describe("stored session manager layout", () => {
+describe("stored device manager layout", () => {
   it("defaults to the responsive width, expanded, detailed", () => {
     expect(parseLayout(null)).toEqual({ width: null, collapsed: false, compact: false });
     expect(parseLayout("nonsense")).toEqual({ width: null, collapsed: false, compact: false });
@@ -70,5 +70,23 @@ describe("folder tree paths", () => {
 
   it("returns nothing for a flat library", () => {
     expect(folderPaths(deviceFolders([profile("a", "")]))).toEqual([]);
+  });
+});
+
+describe("outermost folder selection", () => {
+  it("drops folders nested inside another selected folder", () => {
+    expect(outermostFolders(["Lab", "Lab/Routers", "Lab/Routers/Core", "Storage"]))
+      .toEqual(["Lab", "Storage"]);
+    expect(outermostFolders(["Lab/Routers/Core", "Lab/Routers"])).toEqual(["Lab/Routers"]);
+  });
+
+  it("keeps siblings and folders that merely share a name prefix", () => {
+    expect(outermostFolders(["Lab", "LabArchive"])).toEqual(["Lab", "LabArchive"]);
+    expect(outermostFolders(["Net/A", "Net/B"])).toEqual(["Net/A", "Net/B"]);
+  });
+
+  it("removes duplicates and blank entries", () => {
+    expect(outermostFolders(["Lab", "Lab", "", "Storage"])).toEqual(["Lab", "Storage"]);
+    expect(outermostFolders([])).toEqual([]);
   });
 });

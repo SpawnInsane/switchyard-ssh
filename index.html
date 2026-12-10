@@ -8,7 +8,7 @@
   </head>
   <body>
     <div class="app-shell">
-      <button type="button" class="sidebar-expand" id="sidebar-expand" title="Show the Session Manager" aria-label="Show the Session Manager" hidden>
+      <button type="button" class="sidebar-expand" id="sidebar-expand" title="Show the Device Manager" aria-label="Show the Device Manager" hidden>
         <span data-icon="expand"></span>
         <span class="sidebar-expand-label">Sessions</span>
       </button>
@@ -22,7 +22,7 @@
         </div>
 
         <div class="library-toolbar" id="session-library-toolbar">
-          <h2>Session Manager</h2>
+          <h2>Device Manager</h2>
           <div class="inline-controls">
             <button type="button" class="icon-button" id="manage-devices" title="Manage devices" aria-label="Manage devices" data-icon="list"></button>
             <button type="button" class="icon-button" id="add-device-folder" title="New folder" aria-label="New folder" data-icon="folder"></button>
@@ -39,7 +39,7 @@
           <button type="button" class="icon-button" id="toggle-device-compact" title="Compact sessions (name only)" aria-label="Compact sessions, name only" aria-pressed="false" data-icon="dense"></button>
           <span class="device-view-spacer"></span>
           <button type="button" class="icon-button" id="refresh-devices" title="Refresh devices" aria-label="Refresh devices" data-icon="refresh"></button>
-          <button type="button" class="icon-button" id="collapse-sidebar" title="Minimize the Session Manager" aria-label="Minimize the Session Manager" data-icon="collapse"></button>
+          <button type="button" class="icon-button" id="collapse-sidebar" title="Minimize the Device Manager" aria-label="Minimize the Device Manager" data-icon="collapse"></button>
         </div>
         <p class="form-error session-move-error" id="session-move-error" role="alert" hidden></p>
         <div id="devices" class="devices"></div>
@@ -49,7 +49,7 @@
             <span>Quick connect</span>
           </button>
         </div>
-        <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Session Manager" aria-valuemin="180" aria-valuemax="560" tabindex="0"></div>
+        <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize the Device Manager" aria-valuemin="180" aria-valuemax="560" tabindex="0"></div>
       </aside>
 
       <main class="workspace">
@@ -139,6 +139,8 @@
           <button class="button small secondary" id="show-log-path" type="button" hidden>Log file</button>
           <button class="button small secondary" id="session-action" type="button" hidden></button>
           <button class="button small secondary" id="manual-connect" type="button" hidden>Connect manually</button>
+          <button class="footer-link" id="request-feature" type="button" title="Request a feature on GitHub" data-icon="idea">Request a feature</button>
+          <button class="footer-link" id="report-bug" type="button" title="Report a bug on GitHub" data-icon="bug">Report a bug</button>
           <button class="version-badge" id="app-version" type="button" title="Check for updates">
             <span id="app-version-value"></span>
             <span class="version-note" id="app-version-note" hidden>New version available</span>
@@ -278,6 +280,7 @@
           <button type="button" id="new-credential" class="button secondary">New login</button>
         </div>
         <div id="vault-entries"></div>
+        <p class="hint">Logins imported with a session stay with that session and are not listed here.</p>
         <p id="vault-status" role="status"></p>
       </div>
     </dialog>
@@ -307,6 +310,20 @@
       </div></footer>
     </dialog>
     <input id="import-file" type="file" accept=".json,.csv,.tsv,.xml,text/csv,text/tab-separated-values,application/json,application/xml,text/xml" hidden>
+    <dialog id="export-passphrase" aria-labelledby="export-passphrase-title">
+      <form id="export-passphrase-form">
+        <header class="dialog-header"><h2 id="export-passphrase-title">Export passphrase</h2></header>
+        <div class="dialog-fields">
+          <p id="export-passphrase-hint"></p>
+          <label>Configuration passphrase<input id="export-passphrase-value" type="password" autocomplete="off" required></label>
+          <p class="form-error" id="export-passphrase-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="skip-export-passphrase">Skip passwords</button>
+          <button type="submit" class="button primary" id="unlock-export-passphrase">Unlock</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="context-menu" class="context-menu">
       <p class="context-title" aria-hidden="true"></p>
       <div role="menu"></div>
@@ -346,6 +363,21 @@
         <footer class="dialog-footer"><div class="dialog-actions">
           <button type="button" class="button secondary" data-dismiss="rename-tab-dialog">Cancel</button>
           <button type="submit" class="button primary">Rename</button>
+        </div></footer>
+      </form>
+    </dialog>
+    <dialog id="username-prompt" aria-labelledby="username-prompt-title">
+      <form id="username-prompt-form">
+        <header class="dialog-header"><h2 id="username-prompt-title">SSH username</h2></header>
+        <div class="dialog-fields">
+          <p id="username-prompt-hint"></p>
+          <label>Username<input id="username-prompt-value" maxlength="128" required autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+          <label id="username-prompt-remember-field" hidden><input type="checkbox" id="username-prompt-remember"> Remember for this device</label>
+          <p class="form-error" id="username-prompt-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="username-prompt">Cancel</button>
+          <button type="submit" class="button primary">Connect</button>
         </div></footer>
       </form>
     </dialog>
@@ -595,6 +627,7 @@
       </header>
       <div class="dialog-fields">
         <div id="keyword-sets"></div>
+        <p id="keyword-import-status" class="library-message" role="status"></p>
         <form id="keyword-form" class="dialog-fields">
           <h3 id="keyword-editor-title">Add keyword set</h3>
           <div class="field-row">
@@ -602,9 +635,11 @@
             <label class="checkbox-line"><input type="checkbox" id="keyword-enabled" checked> Enabled</label>
           </div>
           <label>Keywords<textarea id="keyword-rules" rows="6" placeholder="CPU load | #ff6b6b | bold&#10;ERROR | #ffcc00" spellcheck="false"></textarea></label>
-          <p>One keyword per line: <code>text | #rrggbb | bold | case</code>. Colour and flags are optional.</p>
+          <p>One keyword per line: <code>text | #rrggbb | bold | case | regex</code>. Colour and flags are optional; <code>regex</code> treats the text as a regular expression.</p>
           <p class="form-error" id="keyword-error" role="alert" hidden></p>
           <div class="inline-controls">
+            <button type="button" class="button small secondary" id="keyword-import">Import .ini file</button>
+            <input id="keyword-import-file" type="file" accept=".ini,text/plain" multiple hidden>
             <button type="button" class="button small secondary" id="keyword-reset">New set</button>
             <button type="submit" class="button primary small">Save set</button>
           </div>

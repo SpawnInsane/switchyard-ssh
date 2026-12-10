@@ -3,7 +3,7 @@ name: AI review
 on:
   pull_request:
     branches:
-      - main
+      - pre-release
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -17,13 +17,15 @@ concurrency:
 jobs:
   review:
     name: AI review
-    # Reviews the release promotion (pre-release -> main). Fork pull requests
-    # never receive repository secrets, and drafts are not reviewed yet.
-    # Every new commit on the pull request triggers a fresh review; a commit
-    # that was already reviewed is skipped.
+    # Reviews the release promotion (develop -> pre-release), so findings land
+    # while the release candidate is being prepared instead of after the
+    # stable release pull request is open. Fork pull requests never receive
+    # repository secrets, and drafts are not reviewed yet. Every new commit on
+    # the pull request triggers a fresh review; a commit that was already
+    # reviewed is skipped.
     if: >-
-      github.base_ref == 'main' &&
-      github.head_ref == 'pre-release' &&
+      github.base_ref == 'pre-release' &&
+      github.head_ref == 'develop' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.draft == false
     runs-on: ubuntu-latest

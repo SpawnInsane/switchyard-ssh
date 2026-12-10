@@ -21,6 +21,9 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(2);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PROMPT_SIZE: usize = 8192;
 
+/// Confirms a first-use host key. Shared so a legacy host-key retry can reuse it.
+pub type HostKeyConfirmation = Arc<dyn Fn(&str, Duration) -> bool + Send + Sync>;
+
 pub struct Askpass(Arc<AtomicBool>);
 
 impl Drop for Askpass {
@@ -34,7 +37,7 @@ pub fn attach(
     prompt_user: &str,
     prompt_host: &str,
     password: Zeroizing<String>,
-    confirm_host_key: impl FnOnce(&str, Duration) -> bool + Send + 'static,
+    confirm_host_key: HostKeyConfirmation,
 ) -> Result<Askpass, String> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .map_err(|_| "Could not open a local authentication channel.")?;
@@ -83,9 +86,9 @@ fn serve(
     password: Zeroizing<String>,
     expected: &str,
     cancelled: &AtomicBool,
-    confirm_host_key: impl FnOnce(&str, Duration) -> bool,
+    confirm_host_key: HostKeyConfirmation,
 ) {
-    let mut confirm_host_key = Some(confirm_host_key);
+    let mut confirmed = false;
     let mut deadline = Instant::now() + EXPIRES;
     while !cancelled.load(Ordering::Relaxed) && Instant::now() < deadline {
         match listener.accept() {
@@ -102,10 +105,9 @@ fn serve(
                     let _ = stream.write_all(password.as_bytes());
                     break;
                 }
-                if is_host_key_prompt(&prompt)
-                    && let Some(confirm) = confirm_host_key.take()
-                {
-                    let accepted = confirm(&prompt, CONFIRM_TIMEOUT);
+                if is_host_key_prompt(&prompt) && !confirmed {
+                    confirmed = true;
+                    let accepted = confirm_host_key(&prompt, CONFIRM_TIMEOUT);
                     if !accepted
                         || cancelled.load(Ordering::Relaxed)
                         || stream.write_all(b"yes").is_err()
@@ -258,10 +260,10 @@ mod tests {
                         Zeroizing::new("test password".to_owned()),
                         expected,
                         &AtomicBool::new(false),
-                        |prompt, _| {
+                        Arc::new(move |prompt: &str, _: Duration| {
                             assert_eq!(prompt, HOST_KEY_PROMPT);
                             accepted
-                        },
+                        }),
                     );
                 });
                 let request = |prompt: &str| {
