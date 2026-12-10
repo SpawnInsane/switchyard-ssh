@@ -222,9 +222,17 @@ jobs:
             done
           }
 
-          # Only a draft left at this commit by an earlier attempt of this job is
-          # safe to reuse. A published release, or a draft built from a different
-          # commit, would be republished with the wrong content, so fail instead.
+          # Fail before touching the release if the packaging produced nothing,
+          # so a broken build cannot leave an empty draft behind.
+          mapfile -t assets < <(find installers -type f | sort)
+          if [ "${#assets[@]}" -eq 0 ]; then
+            echo "::error::No installer assets were staged in installers/; refusing to publish a release without installers."
+            exit 1
+          fi
+          assets+=(latest.json)
+
+          # A published release, or a draft built from a different commit, would
+          # be republished with the wrong content, so fail instead of guessing.
           draft_at_target() {
             local info
             info="$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish \
@@ -232,30 +240,32 @@ jobs:
             [ "${info%% *}" = "true" ] && [ "${info#* }" = "$TARGET_COMMIT" ]
           }
 
+          # A draft left at this commit by an earlier attempt is discarded and
+          # recreated, so the published release carries this run's title, notes
+          # and assets rather than a previous attempt's leftovers.
           if draft_at_target; then
-            echo "Reusing the draft release ${RELEASE_TAG} for ${TARGET_COMMIT}."
+            echo "Discarding the draft release ${RELEASE_TAG} left by an earlier attempt."
+            retry gh release delete "$RELEASE_TAG" --yes
           elif gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             echo "::error::Release ${RELEASE_TAG} already exists but is not a draft for ${TARGET_COMMIT}. Delete it and re-run."
             exit 1
-          else
-            # A retried create can land even when its response is lost, so treat
-            # "a draft for this commit exists now" as success.
-            retry gh release create "$RELEASE_TAG" \
-              --draft \
-              --title "$RELEASE_NAME" \
-              --notes "$(cat body.md)" \
-              --generate-notes \
-              --notes-start-tag "$PREVIOUS_TAG" \
-              --prerelease \
-              --latest=false \
-              --target "$TARGET_COMMIT" || {
-              draft_at_target || exit 1
-              echo "Release ${RELEASE_TAG} exists despite the failed create; continuing."
-            }
           fi
 
-          mapfile -t assets < <(find installers -type f | sort)
-          assets+=(latest.json)
+          # A retried create can land even when its response is lost, so treat
+          # "a draft for this commit exists now" as success.
+          retry gh release create "$RELEASE_TAG" \
+            --draft \
+            --title "$RELEASE_NAME" \
+            --notes "$(cat body.md)" \
+            --generate-notes \
+            --notes-start-tag "$PREVIOUS_TAG" \
+            --prerelease \
+            --latest=false \
+            --target "$TARGET_COMMIT" || {
+            draft_at_target || exit 1
+            echo "Release ${RELEASE_TAG} exists despite the failed create; continuing."
+          }
+
           retry gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
 
           retry gh release edit "$RELEASE_TAG" --draft=false --prerelease --latest=false
