@@ -83,6 +83,7 @@ interface Session extends SessionDescriptor {
   id: string | null;
   removed: boolean;
   inputQueue: Promise<void>;
+  pendingInput: Uint8Array[];
   logging: boolean;
   logPath: string | null;
   logPending: boolean;
@@ -634,8 +635,17 @@ function fitTerminals(focus = false) {
 }
 
 function queueInput(session: Session, bytes: Uint8Array) {
+  if (session.removed) return;
+  if (!session.id) {
+    // The PTY can ask the terminal questions before the backend returns the
+    // session id — for example ConPTY's startup cursor-position query
+    // (`ESC [ 6 n`). Hold the reply so it is delivered once the session opens;
+    // dropping it stalls the PTY and it never prints anything.
+    if (session.state === "starting") session.pendingInput.push(bytes);
+    return;
+  }
+  if (session.state !== "open") return;
   const id = session.id;
-  if (!id || session.state !== "open") return;
   session.inputQueue = session.inputQueue.then(async () => {
     for (let offset = 0; offset < bytes.length && session.state === "open"; offset += 8192) {
       await desktop.writeSession(id, bytes.subarray(offset, offset + 8192));
@@ -717,7 +727,7 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
   panes.append(pane);
   const session: Session = {
     endpoint, name, originalName: name, kind, serial, pane, terminal, fit, find, state: "starting", detail: `Starting ${sessionKinds[kind]}`,
-    id: null, removed: false, inputQueue: Promise.resolve(), logging: false, logPath: null, logPending: false,
+    id: null, removed: false, inputQueue: Promise.resolve(), pendingInput: [], logging: false, logPath: null, logPending: false,
     logSettings: endpoint?.logging ?? defaultLogSettings(),
     received: new Uint8Array(), receivedTotal: 0, inputHistory: [],
     profileId: endpoint && "id" in endpoint && typeof endpoint.id === "string" ? endpoint.id : null,
@@ -789,6 +799,11 @@ function openSession(endpoint: Endpoint | null, name: string, kind: SessionKind 
     session.state = "open";
     session.detail = kind === "local" ? "Local shell open" : `${sessionKinds[kind]} session open`;
     renderSessions();
+    if (session.pendingInput.length) {
+      const queued = session.pendingInput;
+      session.pendingInput = [];
+      for (const chunk of queued) queueInput(session, chunk);
+    }
     void desktop.resizeSession(id, terminalSize(session)).catch((error: unknown) => {
       if (session.state === "open" && !session.removed) {
         session.detail = errorMessage(error);
@@ -808,6 +823,7 @@ function endSession(session: Session, detail: string) {
   if (session.state === "ended") return;
   session.state = "ended";
   session.id = null;
+  session.pendingInput = [];
   session.logging = false;
   session.logonRunner?.cancel();
   session.logonRunner = null;
