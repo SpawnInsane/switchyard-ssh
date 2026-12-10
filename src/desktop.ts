@@ -263,14 +263,14 @@ export async function moveProfileEntries(folders: string[], ids: string[], desti
   return next;
 }
 
-export async function deleteProfileFolder(path: string, expectedIds: string[]): Promise<Profile[]> {
-  if (isTauri()) return invoke("delete_profile_folder", { path, expectedIds });
-  const folder = normalizedFolder(path);
-  if (!folder) throw new Error("Choose a folder to delete.");
+export async function deleteProfileFolders(paths: string[], expectedIds: string[]): Promise<Profile[]> {
+  if (isTauri()) return invoke("delete_profile_folders", { paths, expectedIds });
+  const folders = [...new Set(paths.map(normalizedFolder).filter(Boolean))];
+  if (!folders.length) throw new Error("Choose a folder to delete.");
   const profiles = await listProfiles();
   const matching = profiles.filter(({ group }) => {
     const current = normalizedFolder(group);
-    return current === folder || current.startsWith(`${folder}/`);
+    return folders.some((folder) => current === folder || current.startsWith(`${folder}/`));
   });
   const ids = new Set(expectedIds);
   if (matching.length !== ids.size || matching.some(({ id }) => !ids.has(id))) {

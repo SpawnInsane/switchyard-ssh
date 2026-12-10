@@ -90,6 +90,12 @@ export function folderPaths(root: DeviceFolder): string[] {
   return paths;
 }
 
+/** The given paths with any path nested inside another one removed. */
+export function outermostFolders(paths: Iterable<string>): string[] {
+  const all = [...new Set(paths)].filter(Boolean);
+  return all.filter((path) => !all.some((other) => other !== path && withinFolder(path, other)));
+}
+
 interface DeviceManagerActions {
   tree(query: string): DeviceFolder;
   set(profiles: Profile[]): void;
