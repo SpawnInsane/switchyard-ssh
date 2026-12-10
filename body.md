@@ -8,6 +8,7 @@
 - Expand or collapse every folder and subfolder from the Device Manager toolbar, or toggle one folder at a time from its right-click menu.
 - Dependency updates now go through the develop, preview, and stable release flow, so security patches are tested in a release candidate before they reach a stable release.
 - A release candidate is no longer generated when a `pre-release` build lands while a `pre-release` → `main` pull request is open, so the pending release keeps the version it is being promoted with.
+- A release candidate now moves to a new version when the commits merged after it need one: a feature raises the minor version (for example `v0.4.0-rc.1` after `v0.3.0-rc.2`), a fix raises the patch version (`v0.3.1-rc.1`), and the stable release keeps that version. Merges with no feature or fix only raise the candidate number.
 - The automated version and release-note commits are now signed with a dedicated release key, so promotions no longer need a signature bypass.
 - Importing a settings export now brings your saved logins with it: each saved credential becomes a vault login, and every session is tied to the login it used.
 - If the export is protected by a configuration passphrase, the import asks for it once and shows which logins it unlocks; skip it to import the sessions without those passwords.
