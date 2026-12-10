@@ -354,6 +354,12 @@ pub(crate) fn valid_username(username: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.@-".contains(&byte))
 }
 
+/// OpenSSH silently falls back to the local account name when no user is given,
+/// so an SSH/SFTP connection with a blank username must ask instead of connecting.
+fn needs_ssh_username(kind: SessionKind, username: &str) -> bool {
+    matches!(kind, SessionKind::Ssh | SessionKind::Sftp) && username.trim().is_empty()
+}
+
 fn normalize_host(host: &str) -> String {
     let host = host.trim();
     host.strip_prefix('[')
@@ -713,6 +719,9 @@ pub async fn start_session(
                     };
                     start_process(&app.state::<Sessions>(), build, host, size, output)
                 } else {
+                    if needs_ssh_username(kind, &endpoint.username) {
+                        return Err("Enter an SSH username.".into());
+                    }
                     let build = move |legacy: bool| {
                         Ok((
                             endpoint.command_with_vault(kind, false, legacy),
@@ -1737,5 +1746,14 @@ mod tests {
         };
         assert!(!offers_legacy(false), "the first attempt must stay modern-only");
         assert!(offers_legacy(true), "the retry must offer the legacy algorithms");
+    }
+
+    #[test]
+    fn ssh_and_sftp_require_a_username_instead_of_the_os_default() {
+        assert!(needs_ssh_username(SessionKind::Ssh, ""));
+        assert!(needs_ssh_username(SessionKind::Sftp, "   "));
+        assert!(!needs_ssh_username(SessionKind::Ssh, "netops"));
+        assert!(!needs_ssh_username(SessionKind::Local, ""));
+        assert!(!needs_ssh_username(SessionKind::Telnet, ""));
     }
 }

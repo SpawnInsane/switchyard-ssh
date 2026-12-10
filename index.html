@@ -366,6 +366,21 @@
         </div></footer>
       </form>
     </dialog>
+    <dialog id="username-prompt" aria-labelledby="username-prompt-title">
+      <form id="username-prompt-form">
+        <header class="dialog-header"><h2 id="username-prompt-title">SSH username</h2></header>
+        <div class="dialog-fields">
+          <p id="username-prompt-hint"></p>
+          <label>Username<input id="username-prompt-value" maxlength="128" required autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+          <label id="username-prompt-remember-field" hidden><input type="checkbox" id="username-prompt-remember"> Remember for this device</label>
+          <p class="form-error" id="username-prompt-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" data-dismiss="username-prompt">Cancel</button>
+          <button type="submit" class="button primary">Connect</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="session-manager" aria-labelledby="session-manager-title">
       <header class="dialog-header">
         <h2 id="session-manager-title">Active sessions</h2>
