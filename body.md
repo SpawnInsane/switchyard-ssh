@@ -12,3 +12,4 @@
 - If the export is protected by a configuration passphrase, the import asks for it once and shows which logins it unlocks; skip it to import the sessions without those passwords.
 - Re-importing the same export updates the logins in place instead of duplicating them.
 - The repository now publishes a code of conduct, contribution guidelines, and a pull request template, so every contribution follows the same review, branch, and release-note requirements.
+- Fix a build break the dependency update introduced: the saved login import now uses the updated AES (CBC) library, so the app compiles and imports settings exports as before.
