@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, releasePageUrl, type UpdateInfo } from "./updates";
 
 const release = (overrides: Partial<UpdateInfo> = {}): UpdateInfo => ({
   tag: "v0.2.0",
@@ -47,5 +47,13 @@ describe("update presentation", () => {
     expect(publishedLabel("2026-12-01T10:00:00Z")).toBe("Published 2026-12-01");
     expect(publishedLabel(null)).toBe("");
     expect(publishedLabel("not a date")).toBe("");
+  });
+});
+
+describe("release page target", () => {
+  it("opens the available update's page, or the installed version's page when up to date", () => {
+    expect(releasePageUrl(release(), "0.3.0")).toBe("https://github.com/SpawnInsane/switchyard-ssh/releases/tag/v0.2.0");
+    expect(releasePageUrl(null, "0.3.0")).toBe("https://github.com/SpawnInsane/switchyard-ssh/releases/tag/v0.3.0");
+    expect(releasePageUrl(null, "v0.3.0")).toBe("https://github.com/SpawnInsane/switchyard-ssh/releases/tag/v0.3.0");
   });
 });
