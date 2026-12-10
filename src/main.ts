@@ -20,7 +20,7 @@ import { bindKeywordEditor, keywords } from "./keyword-highlighting";
 import { LogonRunner, emptyLogonActions, formatExpectSend, parseExpectSend, type LogonActions } from "./logon";
 import { bindCommandWindow, type SendScope } from "./command-window";
 import { bindButtonBar } from "./button-bar";
-import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, type UpdateInfo } from "./updates";
+import { describeUpdate, downloadProgress, notesPreview, parseUpdatePreferences, publishedLabel, releasePageUrl, type UpdateInfo } from "./updates";
 import versionInfo from "./version.json";
 import { buildIssueUrl, detectPlatform, type FeedbackKind } from "./feedback";
 import { bindKnownHosts } from "./known-hosts";
@@ -1612,7 +1612,9 @@ function persistUpdatePreferences() {
 function showUpdate(info: UpdateInfo | null) {
   availableUpdate = info;
   appVersionNote.hidden = !info;
-  updateOpenButton.disabled = !info;
+  // The release page is always reachable: an update's page when one exists,
+  // otherwise the installed version's page (see releasePageUrl).
+  updateOpenButton.disabled = !desktop.isDesktop();
   updateInstallButton.disabled = !info || !desktop.isDesktop();
   updateResult.hidden = !info;
   if (!info) return;
@@ -1651,9 +1653,8 @@ for (const trigger of [appVersionButton, element<HTMLButtonElement>("check-updat
 }
 element("update-check").addEventListener("click", () => void checkForUpdates(true));
 updateOpenButton.addEventListener("click", async () => {
-  if (!availableUpdate) return;
   try {
-    await desktop.openReleasePage(availableUpdate.url);
+    await desktop.openReleasePage(releasePageUrl(availableUpdate, appVersion));
   } catch (error) {
     updateStatus.textContent = errorMessage(error);
   }

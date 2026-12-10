@@ -62,3 +62,17 @@ export function publishedLabel(value: string | null): string {
   if (Number.isNaN(date.getTime())) return "";
   return `Published ${date.toISOString().slice(0, 10)}`;
 }
+
+/** The repository's release pages; `open_release_page` accepts these URLs. */
+export const RELEASES_PAGE = "https://github.com/SpawnInsane/switchyard-ssh/releases";
+
+/**
+ * The page the "Release page" button opens: the available update's page, or —
+ * when the app is up to date and there is no update — the installed version's
+ * own release page, so the button is never a dead end.
+ */
+export function releasePageUrl(info: UpdateInfo | null, current: string): string {
+  if (info) return info.url;
+  const tag = current.startsWith("v") ? current : `v${current}`;
+  return `${RELEASES_PAGE}/tag/${tag}`;
+}

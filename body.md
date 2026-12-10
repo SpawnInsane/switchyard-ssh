@@ -28,3 +28,4 @@
 - Promotions into `pre-release` no longer stall on a review that never runs: the AI review workflow and the security documentation now record that GitHub reads the trigger from the default branch, so the required `AI review` check reports on every `develop` → `pre-release` promotion instead of leaving it blocked.
 - The AI review now reads the pull request's earlier reviews and the maintainers' replies to them, so a finding that has already been answered or fixed is not raised again on the next commit.
 - Re-running a release candidate now discards any leftover draft and recreates it at the commit being released, so it self-heals instead of needing a manual delete; the asset check tolerates GitHub's asset-name normalization and verifies the asset count.
+- The Updates dialog's **Release page** button now opens the installed version's release page when you are already up to date, instead of staying disabled because no newer version was found.
