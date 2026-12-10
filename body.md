@@ -11,5 +11,6 @@
 - Importing a settings export now brings your saved logins with it: each saved credential becomes a vault login, and every session is tied to the login it used.
 - If the export is protected by a configuration passphrase, the import asks for it once and shows which logins it unlocks; skip it to import the sessions without those passwords.
 - Re-importing the same export updates the logins in place instead of duplicating them.
+- Delete several folders at once: select them in the Session Manager with Ctrl- or Shift-click, then choose **Delete folders…** from the right-click menu. The confirmation lists how many folders and saved sessions will go.
 - The repository now publishes a code of conduct, contribution guidelines, and a pull request template, so every contribution follows the same review, branch, and release-note requirements.
 - Fix a build break the dependency update introduced: the saved login import now uses the updated AES (CBC) library, so the app compiles and imports settings exports as before.

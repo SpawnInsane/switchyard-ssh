@@ -43,7 +43,7 @@ fn main() {
             profiles::list_profiles,
             profiles::rename_profile_folder,
             profiles::move_profile_entries,
-            profiles::delete_profile_folder,
+            profiles::delete_profile_folders,
             profiles::save_profile,
             profiles::update_profiles,
             profiles::delete_profile,

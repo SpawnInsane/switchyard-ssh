@@ -520,29 +520,44 @@ fn move_entries(
 }
 
 #[tauri::command]
-pub fn delete_profile_folder(
+pub fn delete_profile_folders(
     store: tauri::State<'_, Profiles>,
-    path: String,
+    paths: Vec<String>,
     expected_ids: Vec<Uuid>,
 ) -> Result<Vec<Profile>, String> {
-    delete_folder(&store, &path, expected_ids)
+    delete_folders(&store, paths, expected_ids)
 }
 
-fn delete_folder(
+/// Deletes every profile inside any of `paths`, atomically. `expected_ids` must
+/// match every profile that would be removed, so a stale UI cannot delete devices
+/// it never saw.
+fn delete_folders(
     store: &Profiles,
-    path: &str,
+    paths: Vec<String>,
     expected_ids: Vec<Uuid>,
 ) -> Result<Vec<Profile>, String> {
-    let path = folder_key(path);
-    if path.is_empty() {
+    let mut folders: Vec<String> = Vec::with_capacity(paths.len());
+    for path in paths {
+        let path = folder_key(&path);
+        if path.is_empty() {
+            return Err("Choose a folder to delete.".into());
+        }
+        if !folders.contains(&path) {
+            folders.push(path);
+        }
+    }
+    if folders.is_empty() {
         return Err("Choose a folder to delete.".into());
     }
+    let prefixes: Vec<String> = folders.iter().map(|path| format!("{path}/")).collect();
     let _lock = store.lock.lock().map_err(|err| err.to_string())?;
-    let prefix = format!("{path}/");
     let profiles = store.read()?;
     let (matching, remaining): (Vec<_>, Vec<_>) = profiles.into_iter().partition(|profile| {
         let group = folder_key(&profile.fields.group);
-        group == path || group.starts_with(&prefix)
+        folders
+            .iter()
+            .zip(&prefixes)
+            .any(|(path, prefix)| group == *path || group.starts_with(prefix.as_str()))
     });
     let expected: HashSet<_> = expected_ids.into_iter().collect();
     if matching.len() != expected.len()
@@ -645,12 +660,17 @@ mod tests {
         let moved = rename_folder(&store, "Sites", "Network/Sites").unwrap();
         assert_eq!(moved[1].fields.group, "Network/Sites/Routers");
         assert_eq!(moved[1].id, profiles[1].id);
-        assert!(delete_folder(&store, "/", vec![]).is_err());
-        assert!(delete_folder(&store, "Network / Sites", vec![profiles[0].id]).is_err());
-        assert_eq!(store.read().unwrap().len(), 4);
-        let remaining = delete_folder(
+        assert!(delete_folders(&store, vec!["/".into()], vec![]).is_err());
+        assert!(delete_folders(
             &store,
-            " Network / Sites ",
+            vec!["Network / Sites".into()],
+            vec![profiles[0].id]
+        )
+        .is_err());
+        assert_eq!(store.read().unwrap().len(), 4);
+        let remaining = delete_folders(
+            &store,
+            vec![" Network / Sites ".into()],
             vec![profiles[0].id, profiles[1].id],
         )
         .unwrap();
@@ -660,6 +680,48 @@ mod tests {
                 .map(|profile| profile.id)
                 .collect::<Vec<_>>(),
             vec![profiles[2].id, profiles[3].id]
+        );
+        assert_eq!(store.read().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn multi_folder_delete_covers_descendants_and_rejects_stale_scopes() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Profiles::new(directory.path().to_owned());
+        let make = |name: &str, group: &str| -> Profile {
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "name": name, "group": group,
+                "host": "test.example", "username": "test"
+            }))
+            .unwrap()
+        };
+        let profiles = [
+            make("Core", "Lab / Routers / Core"),
+            make("Edge", "Lab / Routers"),
+            make("Storage", " Storage "),
+            make("Kept", "Lab"),
+            make("Archive", "Archive"),
+        ];
+        store.write(&profiles).unwrap();
+        let folders = vec![
+            " Lab / Routers ".into(),
+            "Storage".into(),
+            "Lab/Routers/Core".into(),
+        ];
+        let scope = vec![profiles[0].id, profiles[1].id, profiles[2].id];
+        // A stale scope, an empty list and the root all delete nothing.
+        assert!(delete_folders(&store, folders.clone(), vec![profiles[0].id]).is_err());
+        assert!(delete_folders(&store, vec![], vec![]).is_err());
+        assert!(delete_folders(&store, vec!["/".into()], vec![]).is_err());
+        assert_eq!(store.read().unwrap().len(), 5);
+
+        let remaining = delete_folders(&store, folders, scope).unwrap();
+        assert_eq!(
+            remaining
+                .iter()
+                .map(|profile| profile.id)
+                .collect::<Vec<_>>(),
+            vec![profiles[3].id, profiles[4].id]
         );
         assert_eq!(store.read().unwrap().len(), 2);
     }
