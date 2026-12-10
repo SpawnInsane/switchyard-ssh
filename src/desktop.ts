@@ -105,6 +105,30 @@ export function deleteCredential(id: string): Promise<Credential[]> {
   return invoke("delete_credential", { id });
 }
 
+/** A login a settings export carried, still encrypted. */
+export interface ExportedLogin {
+  name: string;
+  username: string;
+  secret: string;
+}
+
+export interface LoginImport {
+  /** One entry per submitted login: the vault id, or null when it was not stored. */
+  ids: (string | null)[];
+  imported: number;
+  /** Logins whose password needs the export's configuration passphrase. */
+  locked: number;
+  /** Logins whose username or password was unusable. */
+  skipped: number;
+}
+
+export function importSettingsLogins(passphrase: string, logins: ExportedLogin[]): Promise<LoginImport> {
+  if (isTauri()) return invoke("import_settings_logins", { passphrase, logins });
+  // The browser preview has no credential store, so it imports the devices and
+  // leaves every login out without asking for a passphrase it cannot use.
+  return Promise.resolve({ ids: logins.map(() => null), imported: 0, locked: 0, skipped: 0 });
+}
+
 export type TerminalTheme = "dark" | "light" | "solarized" | "system";
 export type TerminalCursor = "bar" | "block" | "underline";
 export type TerminalType = "xterm-256color" | "xterm" | "vt100" | "vt102" | "vt220" | "vt320" | "ansi" | "scoansi" | "linux" | "dumb";

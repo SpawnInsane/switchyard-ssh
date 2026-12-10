@@ -65,7 +65,7 @@ impl ProfileFields {
     }
 }
 
-/// Name/folder filters for batch export, mirroring SecureCRT's INCLUDE/EXCLUDE.
+/// Name/folder filters for batch export, mirroring the include/exclude filters of a terminal client.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SessionFilter {
     pub include: Vec<String>,
@@ -236,8 +236,13 @@ impl Profiles {
     }
 
     /// Validate and merge entries, skipping duplicates. Returns the store and
-    /// the number of devices that were actually added.
-    fn import_entries(&self, entries: Vec<ProfileFields>) -> Result<(Vec<Profile>, usize), String> {
+    /// the number of devices that were actually added. Credential references are
+    /// kept only when the vault of this installation holds that login.
+    fn import_entries(
+        &self,
+        entries: Vec<ProfileFields>,
+        credentials: &HashSet<Uuid>,
+    ) -> Result<(Vec<Profile>, usize), String> {
         if entries.len() > 5000 {
             return Err("Import up to 5,000 devices at a time.".into());
         }
@@ -245,8 +250,10 @@ impl Profiles {
             .into_iter()
             .enumerate()
             .map(|(index, mut entry)| {
-                // Vault references only apply to this installation.
-                entry.endpoint.credential_id = None;
+                entry.endpoint.credential_id = entry
+                    .endpoint
+                    .credential_id
+                    .filter(|id| credentials.contains(id));
                 entry
                     .validated()
                     .map_err(|err| format!("Device {}: {err}", index + 1))
@@ -310,7 +317,7 @@ impl Profiles {
             return Err("Choose a Switchyard device backup with version 1.".into());
         }
         let total = backup.devices.len();
-        let (_, added) = self.import_entries(backup.devices)?;
+        let (_, added) = self.import_entries(backup.devices, &HashSet::new())?;
         Ok((added, total - added))
     }
 
@@ -327,7 +334,11 @@ impl Profiles {
                 } else {
                     format!("{}/{}", fields.group, fields.name)
                 };
-                format!("{path}\t{}\t{}", fields.protocol.label(), fields.endpoint.host)
+                format!(
+                    "{path}\t{}\t{}",
+                    fields.protocol.label(),
+                    fields.endpoint.host
+                )
             })
             .collect::<Vec<_>>();
         lines.sort_by_key(|line| line.to_lowercase());
@@ -584,9 +595,13 @@ pub fn delete_profile(store: tauri::State<'_, Profiles>, id: Uuid) -> Result<Vec
 #[tauri::command]
 pub fn import_profiles(
     store: tauri::State<'_, Profiles>,
+    vault: tauri::State<'_, crate::vault::Vault>,
     entries: Vec<ProfileFields>,
 ) -> Result<Vec<Profile>, String> {
-    store.import_entries(entries).map(|(profiles, _)| profiles)
+    let credentials = vault.credential_ids()?.into_iter().collect();
+    store
+        .import_entries(entries, &credentials)
+        .map(|(profiles, _)| profiles)
 }
 
 #[cfg(test)]

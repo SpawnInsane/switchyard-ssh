@@ -1,13 +1,18 @@
 import type { ProfileFields, SshOptions } from "./desktop";
 
 /**
- * Reads a SecureCRT "Export Settings" file (an XML document rooted at
- * `<VanDyke>`) into Switchyard device profiles.
+ * Reads a settings export (an XML document rooted at the format's own tag)
+ * into Switchyard device profiles.
  *
- * Only connection identity is imported: session name, folder, transport, host,
- * user, port, description, identity file, and session jump hosts. Appearance
- * settings are ignored, and password material (`Password`, `Password V2`, and
- * the `Security` passphrase) is never read.
+ * Connection identity (session name, folder, transport, host, user, port,
+ * description, identity file, and session jump hosts) becomes devices. Saved
+ * logins from the export's `Credentials` folder and from sessions with their own
+ * saved password become `SettingsLogin` entries, and every session that points
+ * at one is bound to it so the import can attach the vault credential.
+ *
+ * Password material is carried out as export ciphertext only: `parseSettingsExport`
+ * never decrypts, and the ciphertext never reaches a profile. Appearance settings
+ * are ignored.
  */
 
 interface XmlNode {
@@ -138,7 +143,7 @@ function value(node: XmlNode, ...names: string[]) {
 function description(node: XmlNode) {
   const block = node.children.find((entry) => entry.name === "array" && entry.attributes.name === "Description");
   if (!block) return value(node, "Description");
-  // Saved descriptions are single-line, so join SecureCRT's line array with a separator.
+  // Saved descriptions are single-line, so join the export's line array with a separator.
   return block.children.map((entry) => clean(content(entry))).filter(Boolean).join("; ");
 }
 
@@ -170,7 +175,7 @@ function clamp(value: string, limit: number) {
   return characters.length > limit ? characters.slice(0, limit).join("") : value;
 }
 
-/** Keep the deepest folders when a SecureCRT path is longer than the 60-character limit. */
+/** Keep the deepest folders when an export path is longer than the 60-character limit. */
 function folderPath(segments: string[]) {
   const parts = segments.map((segment) => clamp(clean(segment.replace(/\//g, "-")), 60)).filter(Boolean);
   let text = parts.join("/");
@@ -192,11 +197,61 @@ function isSession(node: XmlNode) {
   return value(node, "Is Session") === "1" || Boolean(value(node, "Hostname"));
 }
 
-export function parseSecureCrtExport(text: string): ProfileFields[] {
+/** A saved login a settings export carries, before it reaches the vault. */
+export interface SettingsLogin {
+  /** Export-internal reference used to bind sessions to this login. */
+  key: string;
+  /** Label the credential vault shows. */
+  name: string;
+  username: string;
+  /** `03:`/`02:` ciphertext of the saved password, or "" when none is stored. */
+  secret: string;
+}
+
+export interface DeviceImport {
+  devices: ProfileFields[];
+  logins: SettingsLogin[];
+  /** One entry per device: the login key it uses, or null. */
+  bindings: (string | null)[];
+}
+
+/** Exports write `Password V2` values as `03:<hex>` or `02:<hex>`. */
+const ciphertextPattern = /^(02|03)(:[0-9a-f]{32,8192})$/i;
+
+function ciphertext(node: XmlNode) {
+  const text = clean(value(node, "Password V2"));
+  return ciphertextPattern.test(text) ? text.toLowerCase() : "";
+}
+
+/**
+ * Saved logins live in the `Credentials` folder of the export. Each
+ * entry is a session-shaped config whose name is the credential title sessions
+ * point at through `Credential Title`.
+ */
+function exportedCredentials(root: XmlNode) {
+  const folder = root.children.find((entry) => entry.name === "key" && entry.attributes.name === "Credentials");
+  if (!folder) return [];
+  const found: { name: string; username: string; secret: string }[] = [];
+  const walk = (node: XmlNode) => {
+    for (const entry of node.children) {
+      if (entry.name !== "key") continue;
+      const name = clean(entry.attributes.name ?? "");
+      if (!name) continue;
+      if (entry.children.some((child) => child.name === "key")) {
+        walk(entry);
+        continue;
+      }
+      found.push({ name, username: clean(value(entry, "Username")), secret: ciphertext(entry) });
+    }
+  };
+  walk(folder);
+  return found;
+}
+
+export function parseSettingsExport(text: string): DeviceImport {
   const root = parseXml(text);
-  if (root.name !== "VanDyke") throw new Error("Choose a SecureCRT settings export (an XML file with a VanDyke root).");
   const sessionsRoot = root.children.find((entry) => entry.name === "key" && entry.attributes.name === "Sessions");
-  if (!sessionsRoot) throw new Error("This SecureCRT export has no Sessions folder.");
+  if (!sessionsRoot) throw new Error("Choose a settings export file: this XML document has no Sessions folder.");
 
   const sessions: ExportedSession[] = [];
   const walk = (node: XmlNode, folders: string[]) => {
@@ -210,7 +265,26 @@ export function parseSecureCrtExport(text: string): ProfileFields[] {
   };
   walk(sessionsRoot, []);
 
-  const devices: { fields: ProfileFields; jump: string; key: string }[] = [];
+  const logins: SettingsLogin[] = [];
+  const byTitle = new Map<string, SettingsLogin>();
+  for (const credential of exportedCredentials(root)) {
+    // Only entries the vault can actually store are worth binding to: without a
+    // password there is nothing to import. A blank username is allowed — the
+    // device username is used at connect time.
+    if (!credential.secret) continue;
+    const title = credential.name.toLowerCase();
+    if (byTitle.has(title)) continue;
+    const login: SettingsLogin = {
+      key: `credential:${title}`,
+      name: credential.name,
+      username: usernamePattern.test(credential.username) ? credential.username : "",
+      secret: credential.secret,
+    };
+    logins.push(login);
+    byTitle.set(title, login);
+  }
+
+  const devices: { fields: ProfileFields; jump: string; key: string; binding: string | null }[] = [];
   for (const session of sessions) {
     const protocol = protocols[value(session.node, "Protocol Name").toLowerCase()];
     const host = clean(value(session.node, "Hostname"));
@@ -218,8 +292,20 @@ export function parseSecureCrtExport(text: string): ProfileFields[] {
     const portText = value(session.node, "[SSH2] Port", "[SSH1] Port", "[Telnet] Port", "[Raw] Port", "Port");
     const port = Number.parseInt(portText, 10);
     const user = clean(value(session.node, "Username"));
+    const sessionUser = usernamePattern.test(user) && !user.startsWith("-") ? user : "";
     const identity = clean(value(session.node, "Identity Filename V2", "Identity Filename"))
       .replace(/^\$\{VDS_SSH_DATA_PATH\}/i, "~");
+
+    // A session either points at a saved credential or carries its own password;
+    // the credential title wins when both are present, as it does in the client.
+    const title = clean(value(session.node, "Credential Title")).toLowerCase();
+    let login = title ? byTitle.get(title) : undefined;
+    const secret = ciphertext(session.node);
+    if (!login && secret && value(session.node, "Session Password Saved") !== "0") {
+      login = { key: `session:${session.key}`, name: clamp(session.name, 80) || sessionUser, username: sessionUser, secret };
+      logins.push(login);
+    }
+
     const options: SshOptions = {
       identityFile: identity.length <= 4096 && !identity.includes("\"") ? identity : "",
       certificateFile: "",
@@ -233,13 +319,14 @@ export function parseSecureCrtExport(text: string): ProfileFields[] {
     };
     devices.push({
       key: session.key,
+      binding: login?.key ?? null,
       jump: value(session.node, "Firewall Name"),
       fields: {
         name: clamp(session.name, 80) || clamp(host, 80),
         group: folderPath(session.folders),
         protocol,
         host,
-        username: usernamePattern.test(user) && !user.startsWith("-") ? user : "",
+        username: login?.username || sessionUser,
         port: Number.isInteger(port) && port > 0 && port <= 65535 ? port : null,
         description: clamp(clean(description(session.node)), 250),
         options,
@@ -258,12 +345,16 @@ export function parseSecureCrtExport(text: string): ProfileFields[] {
   }
 
   if (!devices.length) {
-    throw new Error("This SecureCRT export has no SSH, SFTP, Telnet, or Raw TCP sessions with a host name.");
+    throw new Error("This export has no SSH, SFTP, Telnet, or Raw TCP sessions with a host name.");
   }
-  return devices.map(({ fields }) => {
-    const options = fields.options;
-    if (options && (options.identityFile || options.jumpHost || options.compression || options.forwardAgent)) return fields;
-    const { options: _options, ...rest } = fields;
-    return rest;
-  });
+  return {
+    devices: devices.map(({ fields }) => {
+      const options = fields.options;
+      if (options && (options.identityFile || options.jumpHost || options.compression || options.forwardAgent)) return fields;
+      const { options: _options, ...rest } = fields;
+      return rest;
+    }),
+    logins,
+    bindings: devices.map(({ binding }) => binding),
+  };
 }

@@ -307,6 +307,20 @@
       </div></footer>
     </dialog>
     <input id="import-file" type="file" accept=".json,.csv,.tsv,.xml,text/csv,text/tab-separated-values,application/json,application/xml,text/xml" hidden>
+    <dialog id="export-passphrase" aria-labelledby="export-passphrase-title">
+      <form id="export-passphrase-form">
+        <header class="dialog-header"><h2 id="export-passphrase-title">Export passphrase</h2></header>
+        <div class="dialog-fields">
+          <p id="export-passphrase-hint"></p>
+          <label>Configuration passphrase<input id="export-passphrase-value" type="password" autocomplete="off" required></label>
+          <p class="form-error" id="export-passphrase-error" role="alert" hidden></p>
+        </div>
+        <footer class="dialog-footer"><div class="dialog-actions">
+          <button type="button" class="button secondary" id="skip-export-passphrase">Skip passwords</button>
+          <button type="submit" class="button primary" id="unlock-export-passphrase">Unlock</button>
+        </div></footer>
+      </form>
+    </dialog>
     <dialog id="context-menu" class="context-menu">
       <p class="context-title" aria-hidden="true"></p>
       <div role="menu"></div>

@@ -13,6 +13,7 @@ import { bindCommandLibrary, type CommandTarget } from "./command-library";
 import { bindContextMenu, bindContextMenuControls, openContextMenu, type ContextAction } from "./context-menu";
 import { bindCredentialVault } from "./credential-vault";
 import { buildDeviceBackup, keys, parseDevices, readStored, readTerminalPreferences } from "./workspace";
+import type { SettingsLogin } from "./settings-export";
 import type { Layout, SessionDescriptor, Snapshot, TerminalSettings } from "./workspace";
 import { createHighlighter, type Highlighter } from "./highlight";
 import { bindKeywordEditor, keywords } from "./keyword-highlighting";
@@ -1369,18 +1370,101 @@ element("export-devices").addEventListener("click", () => {
 
 const importFile = element<HTMLInputElement>("import-file");
 element("import-devices").addEventListener("click", () => importFile.click());
+
+/**
+ * Settings exports encrypt saved passwords with the export's configuration passphrase
+ * (usually none). Ask for it only when the import could not read a password.
+ */
+function askExportPassphrase(locked: number, wrong: boolean): Promise<string | null> {
+  const passphraseDialog = element<HTMLDialogElement>("export-passphrase");
+  const passphraseForm = element<HTMLFormElement>("export-passphrase-form");
+  const input = element<HTMLInputElement>("export-passphrase-value");
+  const error = element("export-passphrase-error");
+  const skip = element<HTMLButtonElement>("skip-export-passphrase");
+  element("export-passphrase-hint").textContent = wrong
+    ? `${locked} ${locked === 1 ? "login is" : "logins are"} still locked. Check the passphrase, or skip to import the devices without ${locked === 1 ? "that password" : "those passwords"}.`
+    : `${locked} saved ${locked === 1 ? "login needs" : "logins need"} the configuration passphrase this export was protected with. Skip to import the devices without ${locked === 1 ? "that password" : "those passwords"}.`;
+  error.hidden = true;
+  input.value = "";
+  passphraseDialog.showModal();
+  input.focus();
+  return new Promise((resolve) => {
+    const finish = (value: string | null) => {
+      passphraseForm.removeEventListener("submit", submit);
+      skip.removeEventListener("click", cancel);
+      passphraseDialog.removeEventListener("cancel", dismiss);
+      input.value = "";
+      if (passphraseDialog.open) passphraseDialog.close();
+      resolve(value);
+    };
+    const submit = (event: SubmitEvent) => {
+      event.preventDefault();
+      const value = input.value;
+      if (!value) {
+        error.textContent = "Enter the export's configuration passphrase, or skip the logins.";
+        error.hidden = false;
+        return;
+      }
+      finish(value);
+    };
+    const cancel = () => finish(null);
+    const dismiss = (event: Event) => {
+      event.preventDefault();
+      finish(null);
+    };
+    passphraseForm.addEventListener("submit", submit);
+    skip.addEventListener("click", cancel);
+    passphraseDialog.addEventListener("cancel", dismiss);
+  });
+}
+
+async function collectLoginIds(logins: SettingsLogin[]): Promise<(string | null)[]> {
+  const ids: (string | null)[] = logins.map(() => null);
+  // Only logins that carry a password can be stored; retry just the ones the
+  // passphrase could not unlock so an earlier success is never re-decrypted.
+  let pending = logins.flatMap((login, index) => (login.secret ? [index] : []));
+  let passphrase = "";
+  let wrong = false;
+  while (pending.length) {
+    const result = await desktop.importSettingsLogins(passphrase, pending.map((index) => logins[index]));
+    pending.forEach((index, slot) => {
+      ids[index] = result.ids[slot] ?? null;
+    });
+    if (!result.locked) break;
+    const entered = await askExportPassphrase(result.locked, wrong);
+    if (entered === null) break;
+    passphrase = entered;
+    wrong = true;
+    pending = pending.filter((index) => ids[index] === null);
+  }
+  return ids;
+}
+
 importFile.addEventListener("change", async () => {
   const file = importFile.files?.[0];
   importFile.value = "";
   if (!file) return;
   try {
     if (file.size > 32 * 1024 * 1024) throw new Error("Choose a device backup or settings export under 32 MB.");
-    const entries = parseDevices(await file.text(), file.name);
+    const { devices, logins, bindings } = parseDevices(await file.text(), file.name);
+    const ids = await collectLoginIds(logins);
+    const slots = new Map(logins.map((login, index) => [login.key, ids[index] ?? null]));
+    devices.forEach((device, index) => {
+      const key = bindings[index];
+      if (!key) return;
+      const id = slots.get(key) ?? null;
+      if (id) device.credentialId = id;
+    });
     const before = profiles.length;
-    setProfiles(await desktop.importProfiles(entries));
+    setProfiles(await desktop.importProfiles(devices));
     renderDevices();
     const added = profiles.length - before;
-    message(`Imported ${added} ${added === 1 ? "device" : "devices"}.`);
+    const imported = logins.filter((_login, index) => Boolean(ids[index])).length;
+    const left = logins.length - imported;
+    const suffix = logins.length
+      ? ` and ${imported} ${imported === 1 ? "login" : "logins"}${left ? ` (${left} password${left === 1 ? "" : "s"} left out)` : ""}.`
+      : ".";
+    message(`Imported ${added} ${added === 1 ? "device" : "devices"}${suffix}`);
   } catch (error) {
     message(`Import failed. ${errorMessage(error)}`);
   }

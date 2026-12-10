@@ -18,7 +18,7 @@ pub enum LogMode {
     Screen,
 }
 
-/// Per-session logging configuration, equivalent to a SecureCRT log-file page.
+/// Per-session logging configuration, equivalent to a terminal client's log-file page.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LogSettings {

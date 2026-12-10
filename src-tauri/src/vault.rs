@@ -181,6 +181,82 @@ impl Vault {
         }
         Ok(entries)
     }
+
+    /// Ids of every login this installation holds, for import validation.
+    pub fn credential_ids(&self) -> Result<Vec<Uuid>, String> {
+        Ok(self.read()?.into_iter().map(|entry| entry.id).collect())
+    }
+
+    /// Insert the login a settings export carried, or refresh the password of the
+    /// login with the same name and user so repeated imports stay idempotent.
+    pub fn import_login(
+        &self,
+        name: &str,
+        username: &str,
+        password: &Zeroizing<String>,
+    ) -> Result<Uuid, String> {
+        let (existing, label) = {
+            let _lock = self.transaction()?;
+            let entries = self.read()?;
+            let trimmed = name.trim();
+            match entries.iter().find(|entry| {
+                entry.name.eq_ignore_ascii_case(trimmed) && entry.username == username
+            }) {
+                Some(found) => (Some(found.id), found.name.clone()),
+                None => (None, free_label(&entries, trimmed, username)),
+            }
+        };
+        let entries = self.save(
+            existing,
+            CredentialFields {
+                name: label.clone(),
+                username: username.to_owned(),
+                password: Some(password.as_str().to_owned()),
+            },
+        )?;
+        entries
+            .iter()
+            .find(|entry| entry.name == label && entry.username == username)
+            .map(|entry| entry.id)
+            .ok_or_else(|| "The imported login could not be stored.".to_string())
+    }
+}
+
+/// A label the credentials list can show without colliding with another login.
+fn free_label(entries: &[Credential], name: &str, username: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let cleaned = cleaned.trim();
+    let base: String = match (cleaned.is_empty(), username.is_empty()) {
+        (true, true) => "Imported login".into(),
+        (true, false) => format!("{username} login"),
+        (false, _) => cleaned.to_owned(),
+    };
+    let base: String = base.chars().take(72).collect();
+    if !entries
+        .iter()
+        .any(|entry| entry.name.eq_ignore_ascii_case(&base))
+    {
+        return base;
+    }
+    for number in 2..=9999u32 {
+        let suffix = format!(" ({number})");
+        let room = 80 - suffix.chars().count();
+        if room <= suffix.chars().count() {
+            break;
+        }
+        let stem: String = base.chars().take(room).collect();
+        let candidate = format!("{}{suffix}", stem.trim_end());
+        if !entries
+            .iter()
+            .any(|entry| entry.name.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    base
 }
 
 pub fn validate_password(password: &str) -> Result<(), String> {
@@ -264,6 +340,44 @@ mod tests {
         assert!(
             item.contains_key("id") && item.contains_key("name") && item.contains_key("username")
         );
+    }
+
+    #[test]
+    fn imported_logins_are_idempotent_and_keep_distinct_labels() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let password = Zeroizing::new("first-secret".to_string());
+        let first = vault.import_login("Radius", "netops", &password).unwrap();
+        // Importing the same export again refreshes the password in place.
+        let again = vault
+            .import_login(
+                "Radius",
+                "netops",
+                &Zeroizing::new("second-secret".to_string()),
+            )
+            .unwrap();
+        assert_eq!(first, again);
+        assert_eq!(vault.read().unwrap().len(), 1);
+
+        // A different user under the same export name keeps its own entry.
+        let other = vault.import_login("Radius", "admin", &password).unwrap();
+        assert_ne!(other, first);
+        let entries = vault.read().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].name, "Radius (2)");
+        assert_eq!(entries[1].username, "admin");
+    }
+
+    #[test]
+    fn imported_logins_without_a_name_still_get_a_label() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let id = vault
+            .import_login("", "netops", &Zeroizing::new("secret".to_string()))
+            .unwrap();
+        let entries = vault.read().unwrap();
+        assert_eq!(entries[0].name, "netops login");
+        assert_eq!(entries[0].id, id);
     }
 
     #[test]
