@@ -222,14 +222,24 @@ jobs:
             done
           }
 
-          # Create the release as a draft so a retried upload replaces assets
-          # instead of colliding with a half-published release. body.md is
-          # prepended to the generated notes, as the release action did.
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "Release ${RELEASE_TAG} already exists; reusing it."
+          # Only a draft left at this commit by an earlier attempt of this job is
+          # safe to reuse. A published release, or a draft built from a different
+          # commit, would be republished with the wrong content, so fail instead.
+          draft_at_target() {
+            local info
+            info="$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish \
+              --jq '"\(.isDraft) \(.targetCommitish)"' 2>/dev/null)" || return 1
+            [ "${info%% *}" = "true" ] && [ "${info#* }" = "$TARGET_COMMIT" ]
+          }
+
+          if draft_at_target; then
+            echo "Reusing the draft release ${RELEASE_TAG} for ${TARGET_COMMIT}."
+          elif gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "::error::Release ${RELEASE_TAG} already exists but is not a draft for ${TARGET_COMMIT}. Delete it and re-run."
+            exit 1
           else
             # A retried create can land even when its response is lost, so treat
-            # "the release exists now" as success rather than failing the job.
+            # "a draft for this commit exists now" as success.
             retry gh release create "$RELEASE_TAG" \
               --draft \
               --title "$RELEASE_NAME" \
@@ -239,7 +249,7 @@ jobs:
               --prerelease \
               --latest=false \
               --target "$TARGET_COMMIT" || {
-              gh release view "$RELEASE_TAG" >/dev/null 2>&1 || exit 1
+              draft_at_target || exit 1
               echo "Release ${RELEASE_TAG} exists despite the failed create; continuing."
             }
           fi
