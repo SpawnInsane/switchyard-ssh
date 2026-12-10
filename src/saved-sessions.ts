@@ -519,7 +519,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
     get("device-folder-title").textContent = movingSelection.length ? "Move selection" : moving ? `Move ${current}` : current ? "Rename folder" : "New folder";
     save.textContent = movingSelection.length ? "Move" : moving ? "Move folder" : "Save folder";
     if (moving) {
-      destination.replaceChildren(new Option("Session Manager (top level)", ""));
+      destination.replaceChildren(new Option("Device Manager (top level)", ""));
       function addDestinations(folder: DeviceFolder) {
         for (const child of folder.folders.values()) {
           if ((current && withinFolder(child.path, current)) || movingSelection.some(({ path }) => path && withinFolder(child.path, path))) continue;
@@ -565,7 +565,7 @@ export function bindSavedSessions(actions: SavedSessionActions) {
 
   function rootMenu(event: MouseEvent | KeyboardEvent, trigger: HTMLElement) {
     if ((event.target as HTMLElement).closest(".device, .device-folder-header")) return;
-    openContextMenu(event, trigger, "Session Manager", [
+    openContextMenu(event, trigger, "Device Manager", [
       [
         { label: "New session", run: () => actions.addDevice("") },
         { label: "New folder", run: () => openForm("") },
