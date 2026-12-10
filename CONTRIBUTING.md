@@ -98,8 +98,12 @@ changes are reviewed against the same rules as the
 - Preserve OpenSSH host verification, reject changed host keys, and never bypass
   the host key prompt.
 - Keep passwords in the operating system credential store and out of logs, error
-  messages, exports, and frontend storage. Imported SecureCRT password fields
-  and configuration passphrases must be ignored.
+  messages, exports, and frontend storage. When the operator imports saved logins,
+  decrypt each imported password with the passphrase they supply (usually empty)
+  and write it straight to the credential store: a shared login becomes a vault
+  entry, while a password only one session stored stays with that session. Never
+  copy ciphertext, the passphrase, or a decrypted password into the device
+  library, logs, or error messages.
 - Treat imported command libraries, button payloads, device profiles, logon
   automation text, and remote terminal output as untrusted input. They must
   never trigger local execution or reach a session the operator did not select.
