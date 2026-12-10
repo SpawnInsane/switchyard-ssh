@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashSet,
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::PathBuf,
@@ -12,11 +13,25 @@ use zeroize::Zeroizing;
 
 const SERVICE: &str = "com.spawninsane.switchyard-ssh.vault";
 
+/// Where a saved login belongs: the shared vault, or the settings-export
+/// session that carried it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "lowercase")]
+pub enum CredentialScope {
+    /// Created in the vault and offered to every device.
+    #[default]
+    Shared,
+    /// Imported with a settings export; stays with the sessions that use it.
+    Session,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Credential {
     id: Uuid,
     name: String,
     username: String,
+    #[serde(default)]
+    scope: CredentialScope,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +116,17 @@ impl Vault {
     }
 
     fn save(&self, id: Option<Uuid>, fields: CredentialFields) -> Result<Vec<Credential>, String> {
+        self.upsert(id, fields, CredentialScope::Shared)
+    }
+
+    /// A session-scoped login can never be widened into a shared one, but
+    /// importing a login that already exists in the vault adopts it.
+    fn upsert(
+        &self,
+        id: Option<Uuid>,
+        fields: CredentialFields,
+        scope: CredentialScope,
+    ) -> Result<Vec<Credential>, String> {
         let password = fields.password.map(Zeroizing::new);
         let name = fields.name.trim().to_owned();
         let username = fields.username.trim().to_owned();
@@ -120,16 +146,18 @@ impl Vault {
 
         let _lock = self.transaction()?;
         let mut entries = self.read()?;
-        let item = Credential {
+        let mut item = Credential {
             id: id.unwrap_or_else(Uuid::new_v4),
             name,
             username,
+            scope,
         };
         if let Some(id) = id {
             let saved = entries
                 .iter_mut()
                 .find(|entry| entry.id == id)
                 .ok_or("The saved login could not be found.")?;
+            item.scope = saved.scope.max(scope);
             *saved = item.clone();
         } else {
             entries.push(item.clone());
@@ -182,6 +210,35 @@ impl Vault {
         Ok(entries)
     }
 
+    /// Delete the saved logins a settings export carried: they belong where the
+    /// sessions that use them live, not in the shared vault list.
+    pub fn prune(&self, referenced: &HashSet<Uuid>) -> Result<(), String> {
+        let _lock = self.transaction()?;
+        let previous = self.read()?;
+        let orphaned = |entry: &Credential| {
+            entry.scope == CredentialScope::Session && !referenced.contains(&entry.id)
+        };
+        if !previous.iter().any(orphaned) {
+            return Ok(());
+        }
+        let kept: Vec<Credential> = previous
+            .iter()
+            .filter(|entry| !orphaned(entry))
+            .cloned()
+            .collect();
+        self.write(&kept)?;
+        for entry in previous.iter().filter(|entry| orphaned(entry)) {
+            let secret = key(entry.id)?;
+            if let Err(error) = delete_password(&secret) {
+                self.write(&previous).map_err(|recovery| {
+                    format!("{error} Could not restore the saved logins: {recovery}")
+                })?;
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
     /// Ids of every login this installation holds, for import validation.
     pub fn credential_ids(&self) -> Result<Vec<Uuid>, String> {
         Ok(self.read()?.into_iter().map(|entry| entry.id).collect())
@@ -206,13 +263,14 @@ impl Vault {
                 None => (None, free_label(&entries, trimmed, username)),
             }
         };
-        let entries = self.save(
+        let entries = self.upsert(
             existing,
             CredentialFields {
                 name: label.clone(),
                 username: username.to_owned(),
                 password: Some(password.as_str().to_owned()),
             },
+            CredentialScope::Session,
         )?;
         entries
             .iter()
@@ -297,7 +355,13 @@ fn keyring_error(error: keyring::Error) -> String {
 }
 
 #[tauri::command]
-pub fn list_credentials(vault: tauri::State<'_, Vault>) -> Result<Vec<Credential>, String> {
+pub fn list_credentials(app: tauri::AppHandle) -> Result<Vec<Credential>, String> {
+    let vault = app.state::<Vault>();
+    // Drop session logins whose devices are gone before offering the list.
+    let referenced = app
+        .state::<crate::profiles::Profiles>()
+        .referenced_credentials()?;
+    vault.prune(&referenced)?;
     vault.read()
 }
 
@@ -331,15 +395,20 @@ mod tests {
             id: Uuid::new_v4(),
             name: "Core switch".into(),
             username: "netops".into(),
+            scope: CredentialScope::Shared,
         };
         vault.write(&[credential]).unwrap();
         let raw: Vec<serde_json::Value> =
             serde_json::from_slice(&fs::read(&vault.file).unwrap()).unwrap();
         let item = raw[0].as_object().unwrap();
-        assert_eq!(item.len(), 3);
+        assert_eq!(item.len(), 4);
         assert!(
-            item.contains_key("id") && item.contains_key("name") && item.contains_key("username")
+            item.contains_key("id")
+                && item.contains_key("name")
+                && item.contains_key("username")
+                && item.contains_key("scope")
         );
+        assert!(!item.contains_key("password") && !item.contains_key("secret"));
     }
 
     #[test]
@@ -366,6 +435,63 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].name, "Radius (2)");
         assert_eq!(entries[1].username, "admin");
+    }
+
+    #[test]
+    fn imported_logins_belong_to_their_sessions() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let password = Zeroizing::new("secret".to_string());
+        let id = vault.import_login("Lab", "netops", &password).unwrap();
+        assert_eq!(vault.read().unwrap()[0].scope, CredentialScope::Session);
+
+        // Pruning keeps logins a saved device still points at.
+        vault.prune(&HashSet::from([id])).unwrap();
+        assert_eq!(vault.read().unwrap().len(), 1);
+
+        // Once the last device is gone the login leaves the vault too.
+        vault.prune(&HashSet::new()).unwrap();
+        assert!(vault.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn shared_logins_survive_pruning_and_can_be_adopted_by_an_import() {
+        let directory = tempfile::tempdir().unwrap();
+        let vault = Vault::new(directory.path().to_path_buf());
+        let saved = vault
+            .save(
+                None,
+                CredentialFields {
+                    name: "Lab".into(),
+                    username: "netops".into(),
+                    password: Some("secret".into()),
+                },
+            )
+            .unwrap();
+        let shared = saved[0].id;
+        vault.prune(&HashSet::new()).unwrap();
+        assert_eq!(vault.read().unwrap().len(), 1);
+
+        // Re-importing an export that contains the same login adopts it, so an
+        // existing installation moves its imported logins out of the vault.
+        let imported = vault
+            .import_login("Lab", "netops", &Zeroizing::new("secret".into()))
+            .unwrap();
+        assert_eq!(imported, shared);
+        assert_eq!(vault.read().unwrap()[0].scope, CredentialScope::Session);
+
+        // A manual save never turns a session login back into a shared one.
+        vault
+            .save(
+                Some(shared),
+                CredentialFields {
+                    name: "Lab".into(),
+                    username: "netops".into(),
+                    password: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(vault.read().unwrap()[0].scope, CredentialScope::Session);
     }
 
     #[test]

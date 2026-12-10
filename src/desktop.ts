@@ -89,6 +89,8 @@ export interface Credential {
   id: string;
   name: string;
   username: string;
+  /** Logins carried by a settings import belong to their devices only. */
+  scope: "shared" | "session";
 }
 
 export function listCredentials(): Promise<Credential[]> {
