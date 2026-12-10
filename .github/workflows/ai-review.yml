@@ -1,7 +1,11 @@
 name: AI review
 
+# Runs from the base branch (pre-release), not the pull request's merge commit, so
+# the workflow and the script it runs are the protected branch's version and cannot
+# be altered by the promotion it reviews. The pull request's title, body, and diff
+# are treated as data; no code from the head branch is checked out or executed.
 on:
-  pull_request:
+  pull_request_target:
     branches:
       - pre-release
     types: [opened, synchronize, reopened, ready_for_review]
@@ -33,6 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Check out the protected base branch, never the pull request head.
+          ref: ${{ github.event.pull_request.base.ref }}
           persist-credentials: false
 
       - name: Test the review helper
