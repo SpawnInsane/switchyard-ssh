@@ -1,10 +1,10 @@
 # Release notes
 
 - Import keyword lists from `.ini` files into **Keyword highlighting**, with their colours, bold, reverse video, underline, blink, match-case, and regular-expression patterns preserved. Re-importing the same list updates it in place.
-- Keep the Session Manager in the order you set: the sort selector is gone, and sessions and folders stay where you drop them. Use drag and drop, or **Move up** and **Move down** in the right-click menu, to arrange them.
-- Resize the Session Manager by dragging its right edge, double-click the edge or press **Enter** on it to restore the default width, and minimize the whole panel to a narrow rail from the toolbar.
-- Switch the Session Manager to a compact list that shows only session names, so more sessions fit on screen at once. The width, compact list, and minimized panel are remembered between launches.
-- Expand or collapse every folder and subfolder from the Session Manager toolbar, or toggle one folder at a time from its right-click menu.
+- Keep the Device Manager in the order you set: the sort selector is gone, and sessions and folders stay where you drop them. Use drag and drop, or **Move up** and **Move down** in the right-click menu, to arrange them.
+- Resize the Device Manager by dragging its right edge, double-click the edge or press **Enter** on it to restore the default width, and minimize the whole panel to a narrow rail from the toolbar.
+- Switch the Device Manager to a compact list that shows only session names, so more sessions fit on screen at once. The width, compact list, and minimized panel are remembered between launches.
+- Expand or collapse every folder and subfolder from the Device Manager toolbar, or toggle one folder at a time from its right-click menu.
 - Dependency updates now go through the develop, preview, and stable release flow, so security patches are tested in a release candidate before they reach a stable release.
 - A release candidate is no longer generated when a `pre-release` build lands while a `pre-release` → `main` pull request is open, so the pending release keeps the version it is being promoted with.
 - The automated version and release-note commits are now signed with a dedicated release key, so promotions no longer need a signature bypass.

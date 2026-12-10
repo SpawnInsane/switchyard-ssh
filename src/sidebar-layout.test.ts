@@ -3,7 +3,7 @@ import { deviceFolders, folderPaths, orderedEntries } from "./device-library";
 import type { Profile } from "./desktop";
 import { clampWidth, parseLayout, SIDEBAR_MAX_WIDTH, SIDEBAR_MIN_WIDTH } from "./sidebar-layout";
 
-describe("session manager width", () => {
+describe("device manager width", () => {
   it("keeps the width between the minimum and the maximum", () => {
     expect(clampWidth(10, 1920)).toBe(SIDEBAR_MIN_WIDTH);
     expect(clampWidth(9999, 1920)).toBe(SIDEBAR_MAX_WIDTH);
@@ -22,7 +22,7 @@ describe("session manager width", () => {
   });
 });
 
-describe("stored session manager layout", () => {
+describe("stored device manager layout", () => {
   it("defaults to the responsive width, expanded, detailed", () => {
     expect(parseLayout(null)).toEqual({ width: null, collapsed: false, compact: false });
     expect(parseLayout("nonsense")).toEqual({ width: null, collapsed: false, compact: false });

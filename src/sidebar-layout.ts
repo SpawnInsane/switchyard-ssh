@@ -26,7 +26,7 @@ export function parseLayout(value: unknown): SidebarLayout {
   return { width, collapsed: data.collapsed === true, compact: data.compact === true };
 }
 
-/** Wires the Session Manager width, collapse and compact controls. */
+/** Wires the Device Manager width, collapse and compact controls. */
 export function bindSidebarLayout() {
   const found = {
     shell: document.querySelector<HTMLElement>(".app-shell"),
