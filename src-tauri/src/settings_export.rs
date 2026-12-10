@@ -16,7 +16,7 @@
 
 use aes::Aes256;
 use blowfish::Blowfish;
-use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
+use cbc::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::NoPadding};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256, Sha512};
 use tauri::Manager;
@@ -111,7 +111,7 @@ fn aes_decrypt(key: &[u8], iv: &[u8], body: &[u8]) -> Result<Vec<u8>, String> {
     let mut buffer = body.to_vec();
     let plaintext = cbc::Decryptor::<Aes256>::new_from_slices(key, iv)
         .map_err(|_| bad_secret())?
-        .decrypt_padded_mut::<NoPadding>(&mut buffer)
+        .decrypt_padded::<NoPadding>(&mut buffer)
         .map_err(|_| bad_secret())?;
     Ok(plaintext.to_vec())
 }
